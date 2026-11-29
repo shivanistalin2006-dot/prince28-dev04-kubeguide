@@ -85,6 +85,12 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
+def crlf_sha256_of(path: Path) -> str:
+    """Compute the SHA-256 hex digest after normalizing line endings to LF then CRLF."""
+    normalized = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    return hashlib.sha256(normalized).hexdigest()
+
+
 class Pace:
     """At most `per_minute` model calls a minute, shared across concurrent worker tasks."""
 
@@ -162,10 +168,15 @@ async def process(ctx: dict[str, Any], session: AsyncSession, item: IngestItem) 
         expected_sha = str(record.get("sha256") or "").strip().lower()
         actual_sha = await asyncio.to_thread(sha256_of, path)
         if expected_sha and actual_sha != expected_sha and record.get("via") == "git":
-            raise Permanent(
-                f"sha256 mismatch for git commit {record.get('commit', '')}: "
-                f"expected {expected_sha[:12]}, got {actual_sha[:12]}"
-            )
+            crlf_sha = await asyncio.to_thread(crlf_sha256_of, path)
+            if crlf_sha == expected_sha:
+                # Preserve manifest's CRLF hash so existing DB documents stay deduplicated.
+                actual_sha = expected_sha
+            else:
+                raise Permanent(
+                    f"sha256 mismatch for git commit {record.get('commit', '')}: "
+                    f"expected {expected_sha[:12]}, got {actual_sha[:12]}"
+                )
         record["sha256"] = actual_sha
 
         document = await session.scalar(

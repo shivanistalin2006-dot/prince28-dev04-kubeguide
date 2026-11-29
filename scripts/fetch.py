@@ -85,7 +85,7 @@ def cmd_urls(args: argparse.Namespace) -> int:
 
 # ---------- door 2: a Git repository ----------
 def git(*args: str, cwd: Path | None = None) -> str:
-    command = ["git", "-c", "core.longpaths=true", *args]
+    command = ["git", "-c", "core.longpaths=true", "-c", "core.autocrlf=false", *args]
     env = os.environ | {"GIT_TERMINAL_PROMPT": "0"}  # never stop to ask for a password
     done = subprocess.run(command, cwd=cwd, env=env, check=True, capture_output=True, text=True)
     return done.stdout
@@ -98,7 +98,15 @@ def cmd_repo(args: argparse.Namespace) -> int:
         if not (dest / ".git").exists():
             dest.parent.mkdir(parents=True, exist_ok=True)
             # depth 1 = newest version only; blob:none + sparse = only the folders you ask for
-            clone = ["clone", "--depth", "1", "--filter=blob:none", "--sparse"]
+            clone = [
+                "clone",
+                "-c",
+                "core.autocrlf=false",
+                "--depth",
+                "1",
+                "--filter=blob:none",
+                "--sparse",
+            ]
             if args.ref:
                 clone += ["--branch", args.ref]
             git(*clone, f"https://github.com/{repo}.git", str(dest))

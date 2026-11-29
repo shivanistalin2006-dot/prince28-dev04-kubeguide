@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import hashlib
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from arq.constants import in_progress_key_prefix, job_key_prefix, result_key_prefix
 
 from kubeguide.config import Settings
-from kubeguide.workers.ingest import Pace, Permanent, get_file, plan, raw_url
+from kubeguide.workers.ingest import (
+    Pace,
+    Permanent,
+    crlf_sha256_of,
+    get_file,
+    plan,
+    process,
+    raw_url,
+)
 from kubeguide.workers.main import (
     WorkerSettings,
     create_embedded_worker,
@@ -345,3 +354,167 @@ async def test_job_queue_resets_stale_pool_on_ping_and_put_failures(monkeypatch)
     await queue.close()
     assert created[2].closed is True
     assert queue._pool is None
+
+
+async def _run_process(
+    monkeypatch,
+    *,
+    record: dict,
+    downloaded_bytes: bytes | None = None,
+    existing_doc=None,
+) -> tuple[tuple[str, int], list[str], list[str]]:
+    seen_query_shas: list[str] = []
+    stored_shas: list[str] = []
+
+    class _FakeSession:
+        async def scalar(self, stmt):
+            params = stmt.compile().params
+            for val in params.values():
+                if isinstance(val, str) and len(val) == 64:
+                    seen_query_shas.append(val)
+            return existing_doc
+
+    async def fake_store_parsed_doc(session, parsed, *, sha256, **kwargs):
+        stored_shas.append(sha256)
+        return SimpleNamespace(id=1, sha256=sha256, metadata_={"pages": len(parsed.pages)})
+
+    monkeypatch.setattr("kubeguide.workers.ingest.store_parsed_doc", fake_store_parsed_doc)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        assert downloaded_bytes is not None
+        return httpx.Response(
+            200,
+            content=downloaded_bytes,
+            headers={"Content-Type": "text/markdown"},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        ctx = {"http": client, "pace": Pace(0), "extract": None}
+        item = SimpleNamespace(record=record)
+        outcome = await process(ctx, _FakeSession(), item)
+    return outcome, seen_query_shas, stored_shas
+
+
+@pytest.mark.asyncio
+async def test_process_git_lf_download_matches_crlf_manifest_hash(monkeypatch, tmp_path):
+    lf_bytes = b"# Kubectl Next\n\nLearn more about kubectl.\n"
+    crlf_bytes = lf_bytes.replace(b"\n", b"\r\n")
+    expected_crlf_sha = hashlib.sha256(crlf_bytes).hexdigest()
+    assert hashlib.sha256(lf_bytes).hexdigest() != expected_crlf_sha
+
+    rec = {
+        "path": str(tmp_path / "missing_on_render.md"),
+        "url": "https://github.com/kubernetes/website/blob/HEAD/content/en/docs/next.md",
+        "via": "git",
+        "commit": "111111111111",
+        "source": "k8s-docs",
+        "licence": "CC BY 4.0",
+        "sha256": expected_crlf_sha,
+    }
+    outcome, queried, stored = await _run_process(
+        monkeypatch, record=rec, downloaded_bytes=lf_bytes
+    )
+    assert outcome == ("done", 1)
+    assert queried == [expected_crlf_sha]
+    assert stored == [expected_crlf_sha]
+
+
+@pytest.mark.asyncio
+async def test_process_git_crlf_file_still_matches(monkeypatch, tmp_path):
+    crlf_bytes = b"# Kubectl Next\r\n\r\nLearn more about kubectl.\r\n"
+    expected_crlf_sha = hashlib.sha256(crlf_bytes).hexdigest()
+    local_file = tmp_path / "next.md"
+    local_file.write_bytes(crlf_bytes)
+    assert crlf_sha256_of(local_file) == expected_crlf_sha
+
+    rec = {
+        "path": str(local_file),
+        "url": "https://github.com/kubernetes/website/blob/HEAD/content/en/docs/next.md",
+        "via": "git",
+        "commit": "111111111111",
+        "source": "k8s-docs",
+        "licence": "CC BY 4.0",
+        "sha256": expected_crlf_sha,
+    }
+    outcome, queried, stored = await _run_process(monkeypatch, record=rec)
+    assert outcome == ("done", 1)
+    assert queried == [expected_crlf_sha]
+    assert stored == [expected_crlf_sha]
+
+
+@pytest.mark.asyncio
+async def test_process_git_rejects_genuine_content_mismatch(monkeypatch, tmp_path):
+    crlf_bytes = b"# Kubectl Next\r\n\r\nLearn more about kubectl.\r\n"
+    expected_crlf_sha = hashlib.sha256(crlf_bytes).hexdigest()
+    tampered_lf_bytes = b"# Kubectl Next\n\nTampered content!\n"
+
+    rec = {
+        "path": str(tmp_path / "missing_on_render.md"),
+        "url": "https://github.com/kubernetes/website/blob/HEAD/content/en/docs/next.md",
+        "via": "git",
+        "commit": "111111111111",
+        "source": "k8s-docs",
+        "licence": "CC BY 4.0",
+        "sha256": expected_crlf_sha,
+    }
+    with pytest.raises(Permanent, match="sha256 mismatch"):
+        await _run_process(monkeypatch, record=rec, downloaded_bytes=tampered_lf_bytes)
+
+
+@pytest.mark.asyncio
+async def test_process_http_source_preserves_raw_sha_without_crlf_normalization(
+    monkeypatch, tmp_path
+):
+    lf_bytes = b"# Kubectl Next\n\nLearn more about kubectl.\n"
+    lf_sha = hashlib.sha256(lf_bytes).hexdigest()
+    crlf_sha = hashlib.sha256(lf_bytes.replace(b"\n", b"\r\n")).hexdigest()
+    assert lf_sha != crlf_sha
+
+    rec = {
+        "path": str(tmp_path / "missing.md"),
+        "url": "https://example.com/docs/next.md",
+        "via": "http",
+        "source": "kubernetes-io",
+        "licence": "CC BY 4.0",
+        "sha256": crlf_sha,
+    }
+    outcome, queried, stored = await _run_process(
+        monkeypatch, record=rec, downloaded_bytes=lf_bytes
+    )
+    assert outcome == ("done", 1)
+    assert queried == [lf_sha]
+    assert stored == [lf_sha]
+
+
+def test_fetch_repo_passes_core_autocrlf_false(monkeypatch, tmp_path):
+    from scripts import fetch as fetch_script
+
+    calls: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(stdout="111111111111\n")
+
+    monkeypatch.setattr(fetch_script, "RAW", tmp_path / "raw")
+    monkeypatch.setattr(fetch_script, "MANIFEST", tmp_path / "manifest.jsonl")
+    monkeypatch.setattr(fetch_script.subprocess, "run", fake_run)
+
+    args = SimpleNamespace(
+        repo="kubernetes/website",
+        source="k8s-docs",
+        licence="CC BY 4.0",
+        path=["content/en/docs"],
+        ext=["md"],
+        ref="",
+    )
+    (tmp_path / "raw" / "k8s-docs" / "content" / "en" / "docs").mkdir(parents=True)
+    rc = fetch_script.cmd_repo(args)
+
+    assert rc == 0
+    assert calls[0][0:3] == ["git", "-c", "core.longpaths=true"]
+    assert "core.autocrlf=false" in calls[0]
+    assert "clone" in calls[0]
+    clone_idx = calls[0].index("clone")
+    assert "core.autocrlf=false" in calls[0][clone_idx:]

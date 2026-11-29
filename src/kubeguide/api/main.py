@@ -25,6 +25,9 @@ from kubeguide.workers.main import create_embedded_worker
 from kubeguide.workers.queue import JobQueue
 
 logger = logging.getLogger("kubeguide.api")
+EMBEDDED_WORKER_BASE_DELAY = 2.0
+EMBEDDED_WORKER_MAX_DELAY = 60.0
+EMBEDDED_WORKER_MAX_RETRIES = 8
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -71,30 +74,68 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         queue = JobQueue(settings.redis_url)
         app.state.queue = queue
 
-        embedded_worker = None
+        active_worker: Any = None
+        stopping = False
         worker_task: asyncio.Task[None] | None = None
         if settings.worker_in_api:
-            embedded_worker = create_embedded_worker(settings)
 
             async def _run_embedded() -> None:
-                try:
-                    await embedded_worker.async_run()
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("embedded worker stopped: %s", exc)
+                nonlocal active_worker
+                failures = 0
+                while not stopping:
+                    worker = create_embedded_worker(settings)
+                    active_worker = worker
+                    started_at = asyncio.get_running_loop().time()
+                    try:
+                        await worker.async_run()
+                        return
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        if stopping:
+                            return
+                        elapsed = asyncio.get_running_loop().time() - started_at
+                        if elapsed >= EMBEDDED_WORKER_MAX_DELAY:
+                            failures = 0
+                        failures += 1
+                        if failures > EMBEDDED_WORKER_MAX_RETRIES:
+                            logger.error(
+                                "embedded worker stopped after %d failed retries: %s",
+                                EMBEDDED_WORKER_MAX_RETRIES,
+                                exc,
+                            )
+                            return
+                        delay = min(
+                            EMBEDDED_WORKER_MAX_DELAY,
+                            EMBEDDED_WORKER_BASE_DELAY * (2 ** (failures - 1)),
+                        )
+                        logger.warning(
+                            "embedded worker stopped (retry %d/%d in %.1fs): %s",
+                            failures,
+                            EMBEDDED_WORKER_MAX_RETRIES,
+                            delay,
+                            exc,
+                        )
+                    finally:
+                        with contextlib.suppress(Exception):
+                            await worker.close()
+                        if active_worker is worker:
+                            active_worker = None
+                    await asyncio.sleep(delay)
 
             worker_task = asyncio.create_task(_run_embedded())
 
         try:
             yield
         finally:
-            if embedded_worker is not None:
-                with contextlib.suppress(Exception):
-                    await embedded_worker.close()
+            stopping = True
             if worker_task is not None and not worker_task.done():
                 worker_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
+            if active_worker is not None:
+                with contextlib.suppress(Exception):
+                    await active_worker.close()
+            if worker_task is not None:
+                with contextlib.suppress(asyncio.CancelledError):
                     await worker_task
             await queue.close()
             await engine.dispose()

@@ -108,7 +108,7 @@ def create_embedded_worker(settings: Settings) -> Worker:
         functions=[ingest_document],
         on_startup=startup,
         on_shutdown=shutdown,
-        redis_settings=make_redis_settings(settings.redis_url, fast_fail=True),
+        redis_settings=make_redis_settings(settings.redis_url),
         max_jobs=settings.ingest_concurrency,
         job_timeout=settings.ingest_job_timeout,
         keep_result=0,

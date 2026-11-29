@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from fastapi.testclient import TestClient
 
 from kubeguide.api.deps import get_ingest_repo, get_manifest, get_queue
@@ -191,3 +193,111 @@ def test_worker_in_api_flag_controls_embedded_worker(monkeypatch):
     with TestClient(create_app(s_on)):
         pass
     assert started["called"] is True
+
+
+def test_embedded_worker_recovers_after_temporary_redis_failure(monkeypatch):
+    workers_created: list[object] = []
+
+    class FlakyWorker:
+        def __init__(self, idx: int) -> None:
+            self.idx = idx
+            self.closed = False
+            self.ran = False
+
+        async def async_run(self):
+            self.ran = True
+            if self.idx < 3:
+                raise ConnectionError(f"Error 111 attempt {self.idx}")
+
+        async def close(self):
+            self.closed = True
+
+    def factory(_settings):
+        w = FlakyWorker(len(workers_created) + 1)
+        workers_created.append(w)
+        return w
+
+    monkeypatch.setattr("kubeguide.api.main.create_embedded_worker", factory)
+    monkeypatch.setattr("kubeguide.api.main.EMBEDDED_WORKER_BASE_DELAY", 0.005)
+    monkeypatch.setattr("kubeguide.api.main.EMBEDDED_WORKER_MAX_DELAY", 0.02)
+    monkeypatch.setattr("kubeguide.api.main.EMBEDDED_WORKER_MAX_RETRIES", 5)
+
+    s_on = Settings(
+        app_env="ci",
+        database_url="postgresql://localhost:5432/unused",
+        worker_in_api=True,
+        _env_file=None,
+    )
+    with TestClient(create_app(s_on)):
+        deadline = time.monotonic() + 2.0
+        while len(workers_created) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    assert len(workers_created) == 3
+    assert all(w.ran and w.closed for w in workers_created)
+
+
+def test_embedded_worker_shuts_down_cleanly_during_retry_backoff(monkeypatch):
+    events = {"attempts": 0, "closed": 0}
+
+    class FailingWorker:
+        async def async_run(self):
+            events["attempts"] += 1
+            raise ConnectionError("Error 111 connecting to redis:6379")
+
+        async def close(self):
+            events["closed"] += 1
+
+    monkeypatch.setattr("kubeguide.api.main.create_embedded_worker", lambda _s: FailingWorker())
+    monkeypatch.setattr("kubeguide.api.main.EMBEDDED_WORKER_BASE_DELAY", 10.0)
+    monkeypatch.setattr("kubeguide.api.main.EMBEDDED_WORKER_MAX_DELAY", 10.0)
+
+    s_on = Settings(
+        app_env="ci",
+        database_url="postgresql://localhost:5432/unused",
+        worker_in_api=True,
+        _env_file=None,
+    )
+    t0 = time.monotonic()
+    with TestClient(create_app(s_on)):
+        deadline = time.monotonic() + 1.0
+        while events["attempts"] < 1 and time.monotonic() < deadline:
+            time.sleep(0.005)
+    elapsed = time.monotonic() - t0
+
+    assert events["attempts"] == 1
+    assert events["closed"] == 1
+    assert elapsed < 2.0
+
+
+def test_embedded_worker_stops_after_bounded_retries(monkeypatch):
+    attempts = {"count": 0, "closed": 0}
+
+    class AlwaysFailingWorker:
+        async def async_run(self):
+            attempts["count"] += 1
+            raise ConnectionError("Error 111 permanent")
+
+        async def close(self):
+            attempts["closed"] += 1
+
+    monkeypatch.setattr(
+        "kubeguide.api.main.create_embedded_worker", lambda _s: AlwaysFailingWorker()
+    )
+    monkeypatch.setattr("kubeguide.api.main.EMBEDDED_WORKER_BASE_DELAY", 0.002)
+    monkeypatch.setattr("kubeguide.api.main.EMBEDDED_WORKER_MAX_DELAY", 0.005)
+    monkeypatch.setattr("kubeguide.api.main.EMBEDDED_WORKER_MAX_RETRIES", 2)
+
+    s_on = Settings(
+        app_env="ci",
+        database_url="postgresql://localhost:5432/unused",
+        worker_in_api=True,
+        _env_file=None,
+    )
+    with TestClient(create_app(s_on)):
+        deadline = time.monotonic() + 2.0
+        while attempts["count"] < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    assert attempts["count"] == 3
+    assert attempts["closed"] == 3

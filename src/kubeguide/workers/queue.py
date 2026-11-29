@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 from arq.connections import ArqRedis, RedisSettings, create_pool
 from redis.exceptions import RedisError
 
@@ -13,8 +15,8 @@ class QueueUnavailableError(Exception):
 def make_redis_settings(redis_url: str, *, fast_fail: bool = False) -> RedisSettings:
     """Parse a Redis DSN into ARQ RedisSettings."""
     rs = RedisSettings.from_dsn(redis_url)
+    rs.conn_timeout = 2
     if fast_fail:
-        rs.conn_timeout = 2
         rs.conn_retries = 0
         rs.conn_retry_delay = 0
     return rs
@@ -37,11 +39,17 @@ class JobQueue:
             self._pool = None
             raise QueueUnavailableError(f"The job queue (Redis) cannot be reached: {exc}") from exc
 
+    async def _reset_pool(self) -> None:
+        """Close and clear the underlying Redis pool cleanly."""
+        pool = self._pool
+        self._pool = None
+        if pool is not None:
+            with contextlib.suppress(Exception):
+                await pool.aclose()
+
     async def close(self) -> None:
         """Close the underlying Redis pool cleanly."""
-        if self._pool is not None:
-            await self._pool.aclose()
-            self._pool = None
+        await self._reset_pool()
 
     async def ping(self) -> bool:
         """Verify Redis connectivity."""
@@ -50,6 +58,7 @@ class JobQueue:
         try:
             return bool(await self._pool.ping())
         except (OSError, RedisError, TimeoutError) as exc:
+            await self._reset_pool()
             raise QueueUnavailableError(f"The job queue (Redis) cannot be reached: {exc}") from exc
 
     async def put(self, item_ids: list[int]) -> None:
@@ -66,4 +75,5 @@ class JobQueue:
                     _job_id=f"ingest:{item_id}",
                 )
         except (OSError, RedisError, TimeoutError) as exc:
+            await self._reset_pool()
             raise QueueUnavailableError(f"The job queue (Redis) cannot be reached: {exc}") from exc

@@ -17,6 +17,7 @@ from kubeguide.workers.main import (
     shutdown,
     startup,
 )
+from kubeguide.workers.queue import JobQueue, QueueUnavailableError, make_redis_settings
 
 
 def test_plan_filters_downloaded_source_duplicates_and_limit():
@@ -200,6 +201,14 @@ def test_worker_settings_disables_stale_result_retention():
     worker = create_embedded_worker(s)
     assert worker.keep_result_s == 0
     assert worker.keep_result_forever is False
+    assert worker.redis_settings is not None
+    assert worker.redis_settings.conn_retries > 0
+    assert worker.redis_settings.conn_retry_delay > 0
+    assert worker.redis_settings.conn_timeout == 2
+
+    fast_settings = make_redis_settings(s.redis_url, fast_fail=True)
+    assert fast_settings.conn_retries == 0
+    assert fast_settings.conn_timeout == 2
 
 
 @pytest.mark.asyncio
@@ -276,3 +285,63 @@ async def test_startup_requeues_unfinished_item_with_stale_result(monkeypatch):
         await shutdown(ctx)
 
     assert fake_engine.disposed is True
+
+
+@pytest.mark.asyncio
+async def test_job_queue_resets_stale_pool_on_ping_and_put_failures(monkeypatch):
+    class _FakePool:
+        def __init__(self, *, fail_ping: bool = False, fail_put: bool = False) -> None:
+            self.fail_ping = fail_ping
+            self.fail_put = fail_put
+            self.closed = False
+            self.enqueued: list[tuple[str, int, str]] = []
+
+        async def ping(self) -> bool:
+            if self.fail_ping:
+                raise ConnectionError("Error 111 connecting to redis:6379")
+            return True
+
+        async def enqueue_job(self, func: str, item_id: int, *, _job_id: str) -> str:
+            if self.fail_put:
+                raise ConnectionError("Error 111 connecting to redis:6379")
+            self.enqueued.append((func, item_id, _job_id))
+            return _job_id
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    pools = [
+        _FakePool(fail_ping=True),
+        _FakePool(fail_put=True),
+        _FakePool(),
+    ]
+    created: list[_FakePool] = []
+
+    async def fake_create_pool(rs):
+        pool = pools.pop(0)
+        created.append(pool)
+        return pool
+
+    monkeypatch.setattr("kubeguide.workers.queue.create_pool", fake_create_pool)
+
+    queue = JobQueue("redis://localhost:6379")
+
+    with pytest.raises(QueueUnavailableError):
+        await queue.ping()
+    assert created[0].closed is True
+    assert queue._pool is None
+
+    with pytest.raises(QueueUnavailableError):
+        await queue.put([101])
+    assert created[1].closed is True
+    assert queue._pool is None
+
+    assert await queue.ping() is True
+    await queue.put([101, 102])
+    assert created[2].enqueued == [
+        ("ingest_document", 101, "ingest:101"),
+        ("ingest_document", 102, "ingest:102"),
+    ]
+    await queue.close()
+    assert created[2].closed is True
+    assert queue._pool is None

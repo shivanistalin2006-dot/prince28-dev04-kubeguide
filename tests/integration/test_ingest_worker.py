@@ -13,7 +13,7 @@ from sqlalchemy import delete, func, select
 
 from kubeguide.config import Settings
 from kubeguide.db.ingest_jobs import IngestRepository
-from kubeguide.db.models import Document, IngestItem, IngestJob, ParseFailure
+from kubeguide.db.models import Chunk, Document, IngestItem, IngestJob, ParseFailure
 from kubeguide.db.session import make_engine, make_sessionmaker
 from kubeguide.llm.doc_meta import DocMeta
 from kubeguide.llm.gateway import FakeLLM, LLMGateway
@@ -103,8 +103,12 @@ async def test_worker_ingests_parses_extracts_and_is_idempotent(settings: Settin
             assert stored is not None
             assert stored.metadata_["doc_kind"] == "concept"
             assert stored.metadata_["extract"]["prompt"] == "extract_v1"
+            chunk_count = await session.scalar(
+                select(func.count()).select_from(Chunk).where(Chunk.document_id == stored.id)
+            )
+            assert (chunk_count or 0) >= 1
 
-            # Second job with same content hash must skip without duplicating Document
+            # Second job with same content hash must skip without duplicating Document or Chunks
             repo = IngestRepository(session)
             assert sha in await repo.known_ids()
             _, item_ids2 = await repo.create([rec])
@@ -117,6 +121,10 @@ async def test_worker_ingests_parses_extracts_and_is_idempotent(settings: Settin
                 select(func.count()).select_from(Document).where(Document.sha256 == sha)
             )
             assert doc_count_after == 1
+            chunk_count_after = await session.scalar(
+                select(func.count()).select_from(Chunk).where(Chunk.document_id == stored.id)
+            )
+            assert chunk_count_after == chunk_count
     finally:
         await ctx["http"].aclose()
         async with sessionmaker() as session:
@@ -257,6 +265,64 @@ async def test_worker_recovers_abandoned_running_items_and_persists_attempts(
             assert item_done is not None
             assert item_done.attempts == 2
             assert item_done.status == "done"
+    finally:
+        await ctx["http"].aclose()
+        async with sessionmaker() as session:
+            await session.execute(delete(Document).where(Document.sha256 == sha))
+            await session.execute(delete(IngestJob))
+            await session.commit()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_worker_chunks_document_even_when_extract_fails(settings: Settings, tmp_path):
+    engine = make_engine(settings)
+    sessionmaker = make_sessionmaker(engine)
+
+    doc_file = tmp_path / "extract_fail.md"
+    doc_file.write_text("# Probes\n\nStartup probes protect slow containers.", encoding="utf-8")
+    sha = hashlib.sha256(doc_file.read_bytes()).hexdigest()
+
+    rec = {
+        "url": "https://example.com/extract_fail.md",
+        "source": "example",
+        "licence": "CC BY 4.0",
+        "via": "http",
+        "path": str(doc_file),
+        "sha256": sha,
+        "status": "downloaded",
+    }
+    bad_gw = LLMGateway(
+        primary=FakeLLM(name="gemini", responses=["bad json", "bad json", "bad json"]),
+        fallback=FakeLLM(name="groq"),
+    )
+    ctx = {
+        "settings": settings,
+        "sessionmaker": sessionmaker,
+        "http": httpx.AsyncClient(),
+        "pace": Pace(0),
+        "gateway": bad_gw,
+        "extract": {
+            "version": "extract_v1",
+            "prompt": "Extract metadata",
+            "schema": DocMeta,
+            "chars": 6000,
+        },
+    }
+    try:
+        async with sessionmaker() as session:
+            repo = IngestRepository(session)
+            _, ids = await repo.create([rec])
+
+        assert await ingest_document(ctx, ids[0]) == "failed"
+
+        async with sessionmaker() as session:
+            stored = await session.scalar(select(Document).where(Document.sha256 == sha))
+            assert stored is not None
+            chunk_count = await session.scalar(
+                select(func.count()).select_from(Chunk).where(Chunk.document_id == stored.id)
+            )
+            assert (chunk_count or 0) >= 1
     finally:
         await ctx["http"].aclose()
         async with sessionmaker() as session:

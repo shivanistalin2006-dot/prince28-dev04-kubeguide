@@ -436,3 +436,76 @@ During the 50-document extraction batch on Groq (`openai/gpt-oss-20b`), sending 
 - **Local Docker Desktop / WSL2:** `dockerDesktopLinuxEngine` and `wsl` timed out with `Wsl/Service/CreateInstance/CreateVm/ERROR_TIMEOUT` on this Windows machine, preventing local `docker compose up` (native Windows Redis `8.10.3` was used for local Phases 6–8, and local Postgres integration tests await CI or a working local Docker/Postgres service).
 - **LLM free-tier quotas:** Gemini returns HTTP `429` quota exceeded and Groq `openai/gpt-oss-20b` exhausted its `200k` TPD quota earlier (currently using `openai/gpt-oss-120b` in local `.env` at `INGEST_RPM=3.5`).
 - **Pending release steps:** Provision Render Redis + configure `REDIS_URL`, `WORKER_IN_API=true`, and `ADMIN_TOKEN` on Render; commit and push `feat/day-10-queue`; verify CI (including PostgreSQL integration tests); merge PR; verify live `POST /v1/ingest` on `https://kubeguide.onrender.com`; and publish annotated tag `week-2`.
+
+## Answer key
+
+Mapped each of the `10` evaluation questions from `docs/QUESTIONS.md` against the parsed local corpus (`data/manifest.jsonl` -> `parse_file()`):
+
+| # | Question summary | Document (`external_id`) | Page |
+| ---: | --- | --- | ---: |
+| 1 | `CrashLoopBackOff` immediately after startup (`137`) | `data/raw/kubernetes-io/pod-lifecycle-3e34f258.html` | 2 |
+| 2 | Migrate `PodSecurityPolicy` to Pod Security Admission (`1.25+`) | `data/raw/kubernetes-io/deprecation-guide-0fc64549.html` | 2 |
+| 3 | `ImagePullBackOff` from private container registry | `data/raw/kubernetes-io/pull-image-private-registry-2e249b9b.html` | 3 |
+| 4 | Resource requests/limits to prevent `OOMKilled` | `data/raw/kubernetes-io/manage-resources-containers-d3611dbe.html` | 2 |
+| 5 | Service whose `Endpoints` list shows `<none>` | `data/raw/k8s-docs/content/en/docs/tasks/debug/debug-application/debug-service.md` | 4 |
+| 6 | Chennai logistics staging DB root password | Unanswerable (private operational credential; routed to `personal`) | — |
+| 7 | `networking.k8s.io/v1beta1` Ingress deprecation (`1.22`) | `data/raw/kubernetes-io/deprecation-guide-0fc64549.html` | 3 |
+| 8 | HorizontalPodAutoscaler memory utilization | `data/raw/k8s-docs/content/en/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale.md` | 1 |
+| 9 | `NodeNotReady` triggered by `DiskPressure` | `data/raw/k8s-docs/content/en/docs/concepts/scheduling-eviction/node-pressure-eviction.md` | 6 |
+| 10 | RBAC `Role`/`RoleBinding` verbs to watch ConfigMaps | `data/raw/kubernetes-io/rbac-6be4067d.html` | 6 |
+
+---
+
+## D11 · Chunking
+
+Measured locally offline across all `404` parseable corpus documents (`422` manifest entries minus `18` frontmatter-only `_index.md` files). Run `uv run python scripts/chunk_corpus.py --strategy structure && uv run python scripts/chunk_corpus.py --strategy fixed && uv run python scripts/chunk_stats.py` after `uv run alembic upgrade head` against PostgreSQL to refresh this block directly from the `chunks` table:
+
+<!-- chunks:start -->
+### Chunks measurement (Day 11 — local offline dry-run on 404 parseable docs)
+
+| Strategy | Docs | Chunks | Parents | Median | p10 | p90 | Max | Tiny (<20) | Over limit | Duplicates | Biggest doc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `structure` | 404 | 5,069 | 697 | 179 | 52 | 379 | 986 | 32 | 152 | 64 | Introduction (1%) |
+| `fixed` | 404 | 3,145 | 0 | 398 | 312 | 399 | 400 | 0 | 0 | 0 | `{{% heading "prerequisites" %}}` (1%) |
+
+Token histogram (target <= 400 tokens):
+
+| Range | 0-49 | 50-99 | 100-199 | 200-299 | 300-399 | 400-599 | 600-999 | 1000+ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `structure` | 484 | 849 | 1,454 | 935 | 1,177 | 162 | 8 | 0 |
+| `fixed` | 2 | 55 | 121 | 116 | 2,848 | 3 | 0 | 0 |
+<!-- chunks:end -->
+
+### D11 · My decision
+
+Spot checks (5 per strategy, `seed=11` on local corpus):
+
+| # | Strategy | Document, page | Tokens | Makes sense alone? | Problem (cut mid-sentence / split table / lost heading) |
+| ---: | --- | --- | ---: | --- | --- |
+| 1 | `structure` | Topology manager scopes (`page 1-2`) | 346 | Yes | Keeps heading + bullet list intact |
+| 2 | `structure` | Job parallel processing (`page 1`) | 206 | Yes | Full overview section without abrupt cutoff |
+| 3 | `structure` | Prerequisites (`page 1`) | 200 | Yes | Complete prerequisites checklist with heading |
+| 4 | `structure` | Prerequisites shortcode (`page 1`) | 29 | Partial | Hugo `include`/`version-check` shortcode block (`< 40` tokens) |
+| 5 | `structure` | Debugging Pods (`page 1`) | 92 | Yes | Full `### Debugging Pods` subsection kept whole |
+| 6 | `fixed` | Topology-aware gang scheduling (`page 1`) | 396 | No | Starts mid-sentence (`pods will remain pending...`) |
+| 7 | `fixed` | Cloud controller administration (`page 2`) | 396 | No | Starts mid-sentence (`such as their region or type...`) |
+| 8 | `fixed` | Microservice overview (`page 1`) | 396 | Partial | Cuts mid-paragraph without respecting section boundary |
+| 9 | `fixed` | CompositePodGroup policy types (`page 2`) | 172 | No | Starts mid-sentence (`updated, minGroupCount...`) and spans heading boundary |
+| 10 | `fixed` | Configuring KMS provider (`page 2`) | 399 | No | Starts mid-sentence (`respond before returning an error...`) |
+
+- The chunk that holds the answer to question 1 (`CrashLoopBackOff`, `pod-lifecycle-3e34f258.html`, page `2`) stays intact with its heading/section context under `structure`.
+- **I chose the `structure` strategy** because `fixed` cut **4 of 5** random spot checks mid-sentence even with `median=398` tokens, whereas `structure` keeps paragraphs, lists, fenced `kubectl`/YAML code blocks, and Markdown tables (up to `3 * 400 = 1200` tokens) intact (`median=179`, `p90=379`) and pairs multi-chunk sections with `697` parent chunks for context.
+- **Chunk size:** `400` tokens (`Settings.chunk_strategy="structure"`, `Settings.chunk_tokens=400`, `Settings.chunk_overlap=60` default).
+
+### One thing that went wrong today, and how I fixed it
+
+`workers/ingest.py` previously aborted via `raise Permanent(...)` immediately when LLM metadata extraction returned `record=None`, which would skip chunking newly downloaded documents; existing unit mocks also omitted `ctx["settings"]`. Updating `process()` to capture extraction errors in `problem`, execute `ChunkRepository.replace(...)` whenever `ctx.get("settings")` is present, and raise `Permanent(problem)` only afterwards guarantees failed-extract documents still get chunked and searchable while keeping mock tests isolated.
+
+### D11 Stretch Tasks
+- **Try a third size (`--tokens 250`):** Local `structure` measurement at `250` tokens produced `6,574` chunks (`median=161`, `over=279`, `tiny (<20)=56`) — splitting prose much more aggressively and increasing tiny scraps from `32` to `56`, confirming `400` tokens is a better balance.
+- **The worst document:** Largest document (`persistent-volumes.md`, `"Introduction"`) has `67` chunks (`1%` of `5,069`), followed by `custom-resource-definitions.md` (`66`) and `job.md` (`64`) — well balanced with no giant outlier dominating the corpus.
+- **A table question:** Question 10 references `data/raw/kubernetes-io/rbac-6be4067d.html` (`page 9`), which contains a `475`-token Markdown permission table kept completely intact as a single `table` chunk under `structure` (`<= 3 * 400`).
+- **Semantic chunking, on paper:** Embedding every sentence boundary up front adds recurring embedding latency and API cost across every corpus document just to approximate cuts that Markdown/HTML headings, code fences, and blank lines already provide deterministically for free.
+
+### Saturday Pitch Line (Local Corpus Measurements)
+> "I cut my KubeGuide documents two ways: fixed 400-token windows and structure-aware chunks. Fixed gave `3,145` chunks with a median of `398` tokens, but cut `4` of my 10 spot checks (`4/5` fixed) mid-sentence. Structure gave `5,069` chunks (`697` parents), kept every table and code block whole (`<= 1,200` tokens), and remembers every page and section path, so I chose it."

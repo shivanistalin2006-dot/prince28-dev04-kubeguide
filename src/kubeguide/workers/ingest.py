@@ -22,7 +22,7 @@ from arq import Retry
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kubeguide.db.chunks import ChunkRepository
+from kubeguide.db.chunks import ChunkRepository, classify_chunk_error
 from kubeguide.db.models import Document, IngestItem
 from kubeguide.ingest.chunk import chunk_pages
 from kubeguide.ingest.fetch import RETRYABLE, HostGate, Robots, Source, fetch_one
@@ -234,15 +234,57 @@ async def process(ctx: dict[str, Any], session: AsyncSession, item: IngestItem) 
                 status = "done"
 
         settings = ctx.get("settings")
-        if settings is not None and not await chunks.exists(document.id, settings.chunk_strategy):
-            pieces = chunk_pages(
-                await chunks.pages(document.id),
-                settings.chunk_strategy,
-                settings.chunk_tokens,
-                settings.chunk_overlap,
-            )
-            await chunks.replace(document, settings.chunk_strategy, pieces)
-            status = "done"
+        if settings is not None:
+            item_id = getattr(item, "id", None)
+            chunk_started = time.perf_counter()
+            if await chunks.exists(document.id, settings.chunk_strategy):
+                logger.info(
+                    "chunk_worker_skipped item_id=%s document_id=%s strategy=%s "
+                    "reason=already_chunked",
+                    item_id,
+                    document.id,
+                    settings.chunk_strategy,
+                )
+            else:
+                try:
+                    doc_pages = await chunks.pages(document.id)
+                    if not doc_pages:
+                        logger.info(
+                            "chunk_worker_skipped item_id=%s document_id=%s strategy=%s "
+                            "reason=no_pages",
+                            item_id,
+                            document.id,
+                            settings.chunk_strategy,
+                        )
+                    else:
+                        pieces = chunk_pages(
+                            doc_pages,
+                            settings.chunk_strategy,
+                            settings.chunk_tokens,
+                            settings.chunk_overlap,
+                        )
+                        created = await chunks.replace(document, settings.chunk_strategy, pieces)
+                        parents = sum(piece.kind == "parent" for piece in pieces)
+                        logger.info(
+                            "chunk_worker_stored item_id=%s document_id=%s strategy=%s "
+                            "chunks=%d parents=%d duration_ms=%.1f",
+                            item_id,
+                            document.id,
+                            settings.chunk_strategy,
+                            created,
+                            parents,
+                            (time.perf_counter() - chunk_started) * 1000,
+                        )
+                        status = "done"
+                except Exception as error:
+                    logger.warning(
+                        "chunk_worker_failed item_id=%s document_id=%s strategy=%s category=%s",
+                        item_id,
+                        document.id,
+                        settings.chunk_strategy,
+                        classify_chunk_error(error),
+                    )
+                    raise
 
         if problem:
             raise Permanent(problem)

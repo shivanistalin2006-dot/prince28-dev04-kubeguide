@@ -94,3 +94,10 @@ Stop with `Ctrl+C`, then `docker compose down`. Add `-v` to also delete the data
 | Lint and format check | `make lint` | `uv run poe lint` |
 | Corpus integrity & coverage audit | — | `uv run python scripts/corpus_audit.py` |
 | 30-scenario local citation benchmark | — | `uv run python scripts/eval_scenarios.py` |
+| Offline chunk quality comparison | — | `uv run python scripts/eval_chunks.py` |
+
+### D11 Chunking, Evaluation & Production Prerequisites
+- **Chunking strategies ([`chunk.py`](src/kubeguide/ingest/chunk.py)):** Supports `structure` (default, heading-aware with small-to-big parents up to `1,200` tokens and intact tables/code blocks up to `3 * max_tokens`) and `fixed` (`400`-token overlapping windows).
+- **Offline quality evaluation ([`chunk_eval.py`](src/kubeguide/ingest/chunk_eval.py), `scripts/eval_chunks.py`):** Deterministically evaluates chunk sizes, parent-child links, empty/duplicate chunks, sentence-boundary preservation (`74.9%` `structure` vs `5.1%` `fixed` on `404` local parseable docs), and page coverage (`100.0%`) without LLM or database calls.
+- **Metadata validation & observability ([`chunks.py`](src/kubeguide/db/chunks.py), [`ingest.py`](src/kubeguide/workers/ingest.py)):** Preserves available `external_id`, `source_url`, `doc_type`, and `k8s_versions` without inventing missing versions; logs chunk counts, duration (`duration_ms`), idempotent skips, and categorized errors without secrets.
+- **Production operations (manual against Neon & Render):** Apply `python -m uv run alembic upgrade head`, run `scripts/chunk_corpus.py --strategy structure` and `--strategy fixed`, refresh live metrics via `scripts/chunk_stats.py`, and smoke-test live ingestion with `scripts/ingest.py --limit 1 --url https://kubeguide.onrender.com`.

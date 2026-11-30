@@ -522,3 +522,36 @@ Spot checks (5 per strategy, `seed=11` on local corpus):
 
 ### Saturday Pitch Line (Local Corpus Measurements)
 > "I cut my KubeGuide documents two ways: fixed 400-token windows and structure-aware chunks. Fixed gave `3,145` chunks with a median of `398` tokens, but cut `4` of my 10 spot checks (`4/5` fixed) mid-sentence. Structure gave `5,069` chunks (`697` parents), kept every table and code block whole (`<= 1,200` tokens), and remembers every page and section path, so I chose it. Every chunk knows its page, which is what my citations use."
+
+---
+
+### D11 · Engineering Hardening (Evaluation, Observability, Metadata & Reliability)
+
+1. **Offline Chunk Quality Evaluation ([chunk_eval.py](file:///C:/Users/Lenovo/.gemini/antigravity/scratch/KubeGuide/src/kubeguide/ingest/chunk_eval.py), `scripts/eval_chunks.py`):**
+   Deterministically compares `structure` vs `fixed` on the local manifest (`404` parseable documents / `1,675` pages; `18` frontmatter-only `_index.md` skipped; separate from live Neon DB rows) by reusing `chunk_pages`, `parse_file`, and `percentile`:
+
+   | Metric | `structure` | `fixed` |
+   | --- | ---: | ---: |
+   | Searchable chunks / Parents | 5,065 / 695 | 3,145 / 0 |
+   | Linked children / Invalid parent links | 1,628 / 0 | 0 / 0 |
+   | Avg / Median / Max tokens | 200.5 / 179 / 986 | 374.5 / 398 / 400 |
+   | Empty chunks / SHA-256 duplicates | 0 / 65 | 0 / 0 |
+   | Clean sentence boundaries / Mid-sentence starts | 74.9% (3,793) / 28 | 5.1% (162) / 2,076 |
+   | Page coverage / Multi-page chunks | 100.0% (1,675/1,675) / 1,053 | 100.0% (1,675/1,675) / 1,610 |
+
+   *(Note: `eval_chunks.py` evaluates `parse_file()` pages deterministically sorted by manifest path without Neon round-trip, which accounts for the `5,065` vs `5,069` minor heading/whitespace variance vs earlier dry-run.)*
+
+2. **Chunk Observability (`kubeguide.chunks`, `kubeguide.worker`):**
+   - `ChunkRepository.replace` and `refresh_metadata` log structured counts, duplicates, and `duration_ms`, plus categorized errors via `classify_chunk_error` (`invalid_metadata`, `invalid_strategy`, `empty_pages`, `integrity_error`, `persistence_error`) with zero secrets or database URLs.
+   - `workers/ingest.py` logs idempotent skips (`reason=already_chunked`), empty-page skips (`reason=no_pages`), stored chunk/parent counts + duration, and categorized chunk failures before ARQ retry.
+   - `scripts/chunk_corpus.py` aggregates batch counts via `ChunkRunMetrics` (`processed`, `skipped_empty`, `failed`, `chunks_created`, `parents_created`, `duplicate_chunks`, `duration_ms`, `error_categories`).
+
+3. **Version-Aware Metadata Preservation (`chunk_metadata`, `validate_chunk_metadata`, `validate_chunk_pieces`):**
+   - Preserves source `external_id`, `source_url`, `doc_type`, `page_no`/`page_end`, `headings`, `strategy`, parent-child links, and available `k8s_versions` on every stored chunk without inventing missing Kubernetes versions.
+
+4. **Offline Reliability Tests (`tests/unit/test_chunk_eval.py`, `tests/unit/test_chunk_reliability.py`):**
+   - Covers duplicate documents, repeated idempotent `replace()`, empty pages, 60 KB+ long documents, missing optional metadata, failing persistence (`IntegrityError` / `OperationalError`), ARQ retry exhaustion, parent-child ID linking, and strategy invariants completely offline.
+
+5. **Production Prerequisites & Known Limitations:**
+   - Local Docker/Postgres is unavailable in this environment (`tests/integration/` skipped locally, verified in CI Postgres).
+   - Live Neon prerequisites (manual execution required): `python -m uv run alembic upgrade head`, `chunk_corpus.py --strategy structure` and `--strategy fixed`, `chunk_stats.py`, Render `CHUNK_STRATEGY` check, and `scripts/ingest.py --limit 1 --url https://kubeguide.onrender.com`.

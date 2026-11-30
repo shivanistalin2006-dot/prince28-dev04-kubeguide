@@ -68,6 +68,12 @@ async def start_ingest(
     }
 
 
+@router.get("/summary", summary="Get ingestion queue and parse-failure metrics")
+async def ingest_summary(repo: IngestRepoDep) -> dict[str, Any]:
+    """Return read-only observability counts for jobs, queue items, docs, and parse failures."""
+    return await repo.summary()
+
+
 @router.get("/dead-letter", summary="List permanently failed ingestion items")
 async def dead_letter(
     repo: IngestRepoDep,

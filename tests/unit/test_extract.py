@@ -197,3 +197,139 @@ def test_explain_formats_validation_error():
     except Exception as exc:
         msg = explain(exc)
         assert "doc_kind" in msg
+
+
+def test_classify_extraction_error_and_metadata_completeness():
+    from kubeguide.llm.extract import classify_extraction_error, metadata_completeness
+
+    assert (
+        classify_extraction_error("AllProvidersFailedError: HTTP 429 rate limit") == "recoverable"
+    )
+    assert classify_extraction_error("HTTP 503 service unavailable") == "recoverable"
+    assert classify_extraction_error("HTTP 400 invalid JSON schema") == "permanent"
+
+    assert metadata_completeness(None)["status"] == "pending"
+    assert (
+        metadata_completeness({"extract": {"prompt": "extract_v1", "error": "429"}})["retry_class"]
+        == "recoverable"
+    )
+
+    partial = metadata_completeness(
+        {
+            "doc_kind": "concept",
+            "language": "en",
+            "extract": {"prompt": "extract_v1"},
+        },
+        prompt_version="extract_v1",
+    )
+    assert partial["status"] == "partial"
+    assert "summary" in partial["missing_required"]
+    assert "k8s_versions" in partial["missing_k8s_fields"]
+
+    complete = metadata_completeness(
+        {
+            "doc_kind": "task",
+            "language": "en",
+            "summary": "Debug CrashLoopBackOff pods.",
+            "section": "tasks",
+            "k8s_versions": [],
+            "object_kinds": ["pod"],
+            "error_codes": ["crashloopbackoff"],
+            "extract": {"prompt": "extract_v1"},
+        },
+        prompt_version="extract_v1",
+    )
+    assert complete["status"] == "complete"
+    assert complete["missing_required"] == []
+    assert complete["missing_k8s_fields"] == []
+
+
+@pytest.mark.asyncio
+async def test_pending_and_run_are_idempotent_and_resumable(monkeypatch):
+    from kubeguide.llm import extract as extract_mod
+
+    docs_by_id = {
+        1: SimpleNamespace(
+            id=1,
+            external_id="a.md",
+            doc_type="text",
+            metadata_={
+                "doc_kind": "concept",
+                "extract": {"prompt": "extract_v1"},
+            },
+        ),
+        2: SimpleNamespace(
+            id=2,
+            external_id="b.md",
+            doc_type="text",
+            metadata_={"extract": {"prompt": "extract_v1", "error": "429 limit"}},
+        ),
+        3: SimpleNamespace(
+            id=3,
+            external_id="c.md",
+            doc_type="text",
+            metadata_={"parser": "plain"},
+        ),
+    }
+
+    class FakeSession:
+        async def scalars(self, _stmt):
+            return SimpleNamespace(all=lambda: list(docs_by_id.values()))
+
+        async def get(self, _model, pk):
+            return docs_by_id.get(pk)
+
+        async def commit(self):
+            return None
+
+    class FakeSessionCtx:
+        async def __aenter__(self):
+            return FakeSession()
+
+        async def __aexit__(self, *args):
+            return None
+
+    session = FakeSession()
+    assert [d.external_id for d in await extract_mod.pending(session, "extract_v1")] == ["c.md"]
+    assert [
+        d.external_id for d in await extract_mod.pending(session, "extract_v1", retry_failed=True)
+    ] == ["b.md", "c.md"]
+
+    async def fake_doc_text(_s, doc_id, **_kw):
+        return f"Document {doc_id} mentions CrashLoopBackOff on Pod."
+
+    monkeypatch.setattr(extract_mod, "document_text", fake_doc_text)
+
+    gw = LLMGateway(
+        primary=FakeLLM(
+            name="gemini",
+            model="gemini-3.8-flash",
+            responses=[_valid_payload(year=None)],
+        ),
+        fallback=FakeLLM(name="groq"),
+    )
+
+    summary = await extract_mod.run(
+        lambda: FakeSessionCtx(),
+        gw,
+        "Extract metadata",
+        1,
+        DocMeta,
+        rpm=0,
+    )
+    assert summary["pending"] == 1
+    assert summary["success"] == 1
+    assert summary["failures"] == 0
+    assert docs_by_id[3].metadata_["doc_kind"] == "task"
+
+    # Re-running after completion finds 0 pending (idempotent checkpointing).
+    summary2 = await extract_mod.run(
+        lambda: FakeSessionCtx(),
+        gw,
+        "Extract metadata",
+        1,
+        DocMeta,
+        rpm=0,
+    )
+    assert summary2["pending"] == 0
+    assert summary2["processed"] == 0

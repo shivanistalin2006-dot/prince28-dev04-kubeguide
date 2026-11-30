@@ -20,6 +20,15 @@ TEXT_TYPES = {".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc", ".sgml", ".py
 DATA_TYPES = {".json", ".yaml", ".yml", ".csv", ".xml"}
 PAGE_CHARS = 3000  # files without real pages are cut into "pages" of about this size
 MIN_CHARS_PER_PAGE = 50  # a PDF below this average has no text layer: it is a scan
+RECOVERABLE_PARSE_REASONS = frozenset({"missing_file", "ocr_unavailable", "crash"})
+PERMANENT_PARSE_REASONS = frozenset(
+    {"empty", "corrupt", "encrypted", "no_text_layer", "unsupported_type"}
+)
+
+
+def is_recoverable_parse_error(reason: str) -> bool:
+    """Return True if a parse failure reason may succeed on retry or environment fix."""
+    return reason in RECOVERABLE_PARSE_REASONS
 
 
 @dataclass
@@ -175,58 +184,61 @@ def _open_pdf(path: Path) -> pymupdf.Document:
 
 
 def parse_pdf_pymupdf(path: Path) -> ParsedDoc:
-    doc = _open_pdf(path)
-    body = _body_size(doc)
-    texts, chars = [], 0
-    scanned_pages: list[int] = []
-    for page_idx, page in enumerate(doc, start=1):
-        # Looking for tables is slow, so only do it on pages that have ruled lines at all.
-        tables = list(page.find_tables().tables) if len(page.get_cdrawings()) >= 4 else []
-        used: set[int] = set()
-        out: list[str] = []
-        page_chars = 0
-        for block in page.get_text("dict")["blocks"]:
-            if block["type"] != 0:
-                continue  # an image
-            rect = pymupdf.Rect(block["bbox"])
-            inside = next((i for i, t in enumerate(tables) if rect.intersects(t.bbox)), None)
-            if inside is not None:
-                if inside not in used:  # write the whole table once, as Markdown
-                    used.add(inside)
-                    out.append("\n" + tables[inside].to_markdown().strip() + "\n")
-                continue
-            for line in block["lines"]:
-                text = "".join(span["text"] for span in line["spans"]).strip()
-                if not text:
+    with _open_pdf(path) as doc:
+        body = _body_size(doc)
+        texts, chars = [], 0
+        scanned_pages: list[int] = []
+        for page_idx, page in enumerate(doc, start=1):
+            # Looking for tables is slow, so only do it on pages that have ruled lines at all.
+            tables = list(page.find_tables().tables) if len(page.get_cdrawings()) >= 4 else []
+            used: set[int] = set()
+            out: list[str] = []
+            page_chars = 0
+            for block in page.get_text("dict")["blocks"]:
+                if block["type"] != 0:
+                    continue  # an image
+                rect = pymupdf.Rect(block["bbox"])
+                inside = next((i for i, t in enumerate(tables) if rect.intersects(t.bbox)), None)
+                if inside is not None:
+                    if inside not in used:  # write the whole table once, as Markdown
+                        used.add(inside)
+                        out.append("\n" + tables[inside].to_markdown().strip() + "\n")
                     continue
-                size = max(span["size"] for span in line["spans"])
-                bold = all(span["flags"] & 16 for span in line["spans"])
-                level = _heading_level(text, size, bold, body)
-                out.append(f"{'#' * level} {text}" if level else text)
-                page_chars += len(text)
-            out.append("")  # blank line between blocks
-        if page_chars < MIN_CHARS_PER_PAGE:
-            scanned_pages.append(page_idx)
-        chars += page_chars
-        texts.append("\n".join(out))
-    if chars < MIN_CHARS_PER_PAGE * len(texts):
-        raise ParseError("no_text_layer", f"{chars} characters on {len(texts)} pages: needs OCR")
-    metadata: dict[str, Any] = {}
-    if scanned_pages:
-        metadata["scanned_pages"] = scanned_pages
-    return finish("pymupdf", "pdf", (doc.metadata or {}).get("title") or "", texts, metadata)
+                for line in block["lines"]:
+                    text = "".join(span["text"] for span in line["spans"]).strip()
+                    if not text:
+                        continue
+                    size = max(span["size"] for span in line["spans"])
+                    bold = all(span["flags"] & 16 for span in line["spans"])
+                    level = _heading_level(text, size, bold, body)
+                    out.append(f"{'#' * level} {text}" if level else text)
+                    page_chars += len(text)
+                out.append("")  # blank line between blocks
+            if page_chars < MIN_CHARS_PER_PAGE:
+                scanned_pages.append(page_idx)
+            chars += page_chars
+            texts.append("\n".join(out))
+        if chars < MIN_CHARS_PER_PAGE * len(texts):
+            raise ParseError(
+                "no_text_layer", f"{chars} characters on {len(texts)} pages: needs OCR"
+            )
+        metadata: dict[str, Any] = {}
+        if scanned_pages:
+            metadata["scanned_pages"] = scanned_pages
+        title = (doc.metadata or {}).get("title") or ""
+    return finish("pymupdf", "pdf", title, texts, metadata)
 
 
 def parse_pdf_ocr(path: Path, language: str = "eng") -> ParsedDoc:
     """For scans: read the pixels with Tesseract, which must be installed. Seconds per page."""
-    doc = _open_pdf(path)
-    try:
-        texts = [
-            page.get_text(textpage=page.get_textpage_ocr(language=language, dpi=200, full=True))
-            for page in doc
-        ]
-    except Exception as exc:  # Tesseract or its language file is missing
-        raise ParseError("ocr_unavailable", str(exc)) from exc
+    with _open_pdf(path) as doc:
+        try:
+            texts = [
+                page.get_text(textpage=page.get_textpage_ocr(language=language, dpi=200, full=True))
+                for page in doc
+            ]
+        except Exception as exc:  # Tesseract or its language file is missing
+            raise ParseError("ocr_unavailable", str(exc)) from exc
     return finish(f"ocr-{language}", "pdf", "", texts)
 
 

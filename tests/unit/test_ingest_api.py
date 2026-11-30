@@ -301,3 +301,23 @@ def test_embedded_worker_stops_after_bounded_retries(monkeypatch):
 
     assert attempts["count"] == 3
     assert attempts["closed"] == 3
+
+
+def test_ingest_summary_endpoint_returns_observability_counts(
+    client: TestClient,
+    fake_ingest_repo: FakeIngestRepo,
+):
+    client.post(
+        "/v1/ingest",
+        json={"limit": 2},
+        headers={"X-Admin-Token": "test-admin-token"},
+    )
+    fake_ingest_repo.dead.append({"item_id": 99, "error": "parse: empty"})
+
+    res = client.get("/v1/ingest/summary")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["jobs"] == 1
+    assert body["items"]["queued"] == 2
+    assert body["parse_failures"] == 1
+    assert body["dead_letter_items"] == 1

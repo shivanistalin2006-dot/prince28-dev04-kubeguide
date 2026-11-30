@@ -132,3 +132,15 @@ Retrieves extracted page content and heading hierarchies for a document.
 Every API response contains observability headers:
 * `X-Request-ID`: Correlation identifier for distributed tracing (propagated if sent in request).
 * `X-Process-Time`: Server-side request processing duration (e.g., `1.45ms`).
+
+---
+
+## 3. Chat, LLM Observability & Background Ingestion Endpoints
+
+- **`POST /v1/chat`**: Routes queries (`docs`, `personal`, `off_topic`) and streams Server-Sent Events (`stream: true`) or JSON responses across Gemini (primary) and Groq (fallback).
+- **`GET /v1/usage`**: Returns aggregated daily `llm_calls` totals, latency percentiles (`p50`, `p95`), fallback counts, and cost in INR.
+- **`GET /v1/llm/status`**: Exposes live circuit-breaker state (`closed`, `open`, `half-open`) and failure counts for primary and fallback providers.
+- **`POST /v1/ingest`** *(requires `X-Admin-Token`)*: Enqueues up to `limit` manifest records into Redis (`202 Accepted` + `job_id`, `200` when nothing is pending, `503` if Redis is unavailable). Supports `retry_failed: true`.
+- **`GET /v1/ingest/summary`**: Read-only queue and parse-failure metrics (`jobs`, item status counts, stored documents, `parse_failures`, `dead_letter_items`).
+- **`GET /v1/ingest/dead-letter`**: Lists permanently failed ingestion items and reasons.
+- **`GET /v1/ingest/{job_id}`**: Returns live job progress (`queued`, `running`, `done`, `skipped`, `failed`, `pages`, `finished`).

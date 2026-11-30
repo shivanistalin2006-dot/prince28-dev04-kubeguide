@@ -93,6 +93,60 @@ def parse_json(reply: str) -> dict[str, Any]:
     return parsed
 
 
+_REQUIRED_META_FIELDS = ("doc_kind", "language", "summary", "section")
+_K8S_INTEL_FIELDS = ("k8s_versions", "object_kinds", "error_codes")
+_RECOVERABLE_ERROR_HINTS = (
+    "allprovidersfailederror",
+    "rate limit",
+    "429",
+    "502",
+    "503",
+    "504",
+    "timeout",
+    "network error",
+    "connection",
+)
+
+
+def classify_extraction_error(error: str) -> str:
+    """Classify an extraction error string as 'recoverable' or 'permanent'."""
+    lowered = error.lower()
+    if any(hint in lowered for hint in _RECOVERABLE_ERROR_HINTS):
+        return "recoverable"
+    return "permanent"
+
+
+def metadata_completeness(
+    metadata: dict[str, Any] | None,
+    *,
+    prompt_version: str | None = None,
+) -> dict[str, Any]:
+    """Inspect a document's stored metadata dict for completeness and extraction status."""
+    meta = metadata or {}
+    ext = meta.get("extract")
+    missing_required = [field for field in _REQUIRED_META_FIELDS if not meta.get(field)]
+    missing_k8s_fields = [field for field in _K8S_INTEL_FIELDS if field not in meta]
+
+    if not isinstance(ext, dict):
+        status = "pending"
+    elif "error" in ext:
+        status = "failed"
+    elif prompt_version and ext.get("prompt") != prompt_version:
+        status = "pending"
+    elif missing_required:
+        status = "partial"
+    else:
+        status = "complete"
+
+    error_text = str(ext.get("error") or "") if isinstance(ext, dict) else ""
+    return {
+        "status": status,
+        "missing_required": missing_required,
+        "missing_k8s_fields": missing_k8s_fields,
+        "retry_class": classify_extraction_error(error_text) if error_text else None,
+    }
+
+
 def explain(error: Exception) -> str:
     """Return a concise, model-readable summary of a JSON or Pydantic validation error."""
     if isinstance(error, ValidationError):

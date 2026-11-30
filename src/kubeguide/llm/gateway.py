@@ -209,10 +209,44 @@ class OpenAICompatProvider:
                 if resp.status_code != 200:
                     raise self._classify_error(resp.status_code, resp.text)
 
-                data = resp.json()
-                choice = (data.get("choices") or [{}])[0]
-                content = (choice.get("message") or {}).get("content") or ""
-                usage = data.get("usage") or {}
+                try:
+                    data = resp.json()
+                except ValueError as exc:
+                    raise ProviderError(
+                        self.name,
+                        resp.status_code,
+                        "Malformed JSON response body",
+                        retryable=True,
+                    ) from exc
+
+                if not isinstance(data, dict):
+                    raise ProviderError(
+                        self.name,
+                        resp.status_code,
+                        f"Malformed response payload type: {type(data).__name__}",
+                        retryable=True,
+                    )
+
+                choices = data.get("choices")
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                    raise ProviderError(
+                        self.name,
+                        resp.status_code,
+                        "Malformed response: missing choices entry",
+                        retryable=True,
+                    )
+
+                message = choices[0].get("message")
+                if not isinstance(message, dict) or message.get("content") is None:
+                    raise ProviderError(
+                        self.name,
+                        resp.status_code,
+                        "Malformed response: missing message content",
+                        retryable=True,
+                    )
+
+                content = str(message.get("content") or "")
+                usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
                 tokens_in = usage.get("prompt_tokens") or max(
                     1, sum(len(m.get("content", "")) for m in messages) // 4
                 )
@@ -266,34 +300,58 @@ class OpenAICompatProvider:
                     total_text: list[str] = []
                     tokens_in = 0
                     tokens_out = 0
+                    saw_sse = False
+                    saw_done = False
 
                     async for line in resp.aiter_lines():
                         line = line.strip()
                         if not line or not line.startswith("data:"):
                             continue
+                        saw_sse = True
                         data_str = line[len("data:") :].strip()
                         if data_str == "[DONE]":
+                            saw_done = True
                             break
                         try:
                             parsed = json.loads(data_str)
-                        except json.JSONDecodeError:
+                        except json.JSONDecodeError as exc:
+                            if not total_text:
+                                raise ProviderError(
+                                    self.name,
+                                    resp.status_code,
+                                    "Malformed JSON chunk in stream response",
+                                    retryable=True,
+                                ) from exc
                             continue
 
-                        choices = parsed.get("choices", [])
-                        if choices:
-                            delta = choices[0].get("delta", {}).get("content", "")
-                            if delta:
-                                total_text.append(delta)
-                                yield StreamChunk(
-                                    delta=delta,
-                                    model=active_model,
-                                    provider=self.name,
-                                )
+                        if not isinstance(parsed, dict):
+                            continue
+
+                        choices = parsed.get("choices")
+                        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                            delta_obj = choices[0].get("delta")
+                            if isinstance(delta_obj, dict):
+                                delta = delta_obj.get("content") or ""
+                                if delta:
+                                    total_text.append(delta)
+                                    yield StreamChunk(
+                                        delta=delta,
+                                        model=active_model,
+                                        provider=self.name,
+                                    )
 
                         usage = parsed.get("usage")
-                        if usage:
+                        if isinstance(usage, dict):
                             tokens_in = usage.get("prompt_tokens", tokens_in)
                             tokens_out = usage.get("completion_tokens", tokens_out)
+
+                    if not saw_sse and not saw_done and not total_text:
+                        raise ProviderError(
+                            self.name,
+                            resp.status_code,
+                            "Malformed stream response: no SSE data frames received",
+                            retryable=True,
+                        )
 
                     elapsed_ms = int((time.perf_counter() - t0) * 1000)
                     full_content = "".join(total_text)

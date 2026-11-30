@@ -265,3 +265,95 @@ async def test_openai_compat_provider_sends_response_format_in_payload():
     assert res.content == '{"doc_kind": "guide"}'
     assert captured["body"]["temperature"] == 0.0
     assert captured["body"]["response_format"] == schema_fmt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "status_code", "body"),
+    [
+        ("timeout", None, None),
+        ("rate_limit", 429, '{"error": "rate limit"}'),
+        ("unavailable", 503, '{"error": "backend down"}'),
+        ("invalid_json", 200, "not-json-at-all"),
+        ("bad_choices", 200, '{"choices": "not-a-list"}'),
+        ("missing_content", 200, '{"choices": [{"message": {}}]}'),
+    ],
+)
+async def test_gateway_http_failure_timeout_and_malformed_response_fallback(
+    monkeypatch,
+    scenario: str,
+    status_code: int | None,
+    body: str | None,
+):
+    import httpx
+
+    dummy_token = "tok-gemini-dummy-value"  # pragma: allowlist secret
+    records: list[dict] = []
+
+    async def mock_recorder(data: dict) -> None:
+        records.append(data)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if scenario == "timeout":
+            raise httpx.ReadTimeout("provider timed out", request=request)
+        assert status_code is not None
+        return httpx.Response(status_code, text=body or "")
+
+    transport = httpx.MockTransport(handler)
+    orig_client = httpx.AsyncClient
+
+    def mock_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client)
+
+    primary = OpenAICompatProvider(
+        "gemini",
+        "https://example.com",
+        dummy_token,
+        "gemini-3.8-flash",
+    )
+    fallback = FakeLLM(name="groq", model="openai/gpt-oss-20b", responses=["Recovered from Groq"])
+    gateway = LLMGateway(primary=primary, fallback=fallback, recorder=mock_recorder)
+
+    res = await gateway.generate(
+        [{"role": "user", "content": "debug pod"}], request_id=f"req-{scenario}"
+    )
+    assert res.content == "Recovered from Groq"
+    assert res.provider == "groq"
+    assert res.fallback_used is True
+    assert len(records) == 2
+    assert records[0]["status"] == "error"
+    assert records[1]["status"] == "ok"
+    assert dummy_token not in str(records)
+
+
+@pytest.mark.asyncio
+async def test_gateway_streaming_malformed_http_200_falls_back(monkeypatch):
+    import httpx
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html>502 html disguised as 200</html>")
+
+    transport = httpx.MockTransport(handler)
+    orig_client = httpx.AsyncClient
+
+    def mock_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client)
+
+    primary = OpenAICompatProvider("gemini", "https://example.com", "dummy-key", "gemini-3.8-flash")
+    fallback = FakeLLM(name="groq", model="openai/gpt-oss-20b", responses=["Stream fallback ok"])
+    gateway = LLMGateway(primary=primary, fallback=fallback)
+
+    chunks = [
+        c
+        async for c in gateway.stream(
+            [{"role": "user", "content": "hi"}], request_id="req-stream-malformed"
+        )
+    ]
+    assert "".join(c.delta for c in chunks if not c.done) == "Stream fallback ok"
+    assert chunks[-1].fallback_used is True

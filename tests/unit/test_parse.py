@@ -221,3 +221,39 @@ def test_parse_text_extracts_frontmatter_title_and_strips_metadata(tmp_path: Pat
     assert parsed.title == "Pod Security Standards"
     assert "weight: 10" not in parsed.pages[0].text
     assert "Pod Security Standards define" in parsed.pages[0].text
+
+
+def test_parse_classifies_recoverable_vs_permanent_errors(tmp_path: Path) -> None:
+    from kubeguide.ingest.parse import (
+        PERMANENT_PARSE_REASONS,
+        RECOVERABLE_PARSE_REASONS,
+        is_recoverable_parse_error,
+    )
+
+    for reason in RECOVERABLE_PARSE_REASONS:
+        assert is_recoverable_parse_error(reason) is True
+    for reason in PERMANENT_PARSE_REASONS:
+        assert is_recoverable_parse_error(reason) is False
+
+    frontmatter_only = tmp_path / "_index.md"
+    frontmatter_only.write_text("---\ntitle: Concepts\nweight: 10\n---\n", encoding="utf-8")
+    with pytest.raises(ParseError) as exc_empty:
+        parse_file(frontmatter_only)
+    assert exc_empty.value.reason == "empty"
+    assert is_recoverable_parse_error(exc_empty.value.reason) is False
+
+    corrupt_pdf = tmp_path / "broken.pdf"
+    corrupt_pdf.write_bytes(b"%PDF-1.4\nnot-a-valid-xref")
+    with pytest.raises(ParseError) as exc_corrupt:
+        parse_file(corrupt_pdf)
+    assert exc_corrupt.value.reason == "corrupt"
+
+    scanned_pdf = tmp_path / "scan_only.pdf"
+    doc = pymupdf.open()
+    p = doc.new_page()
+    p.insert_text((50, 72), "Hi", fontsize=10)
+    doc.save(scanned_pdf)
+    doc.close()
+    with pytest.raises(ParseError) as exc_scan:
+        parse_file(scanned_pdf)
+    assert exc_scan.value.reason == "no_text_layer"

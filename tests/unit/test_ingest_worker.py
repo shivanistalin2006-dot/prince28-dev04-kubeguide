@@ -518,3 +518,78 @@ def test_fetch_repo_passes_core_autocrlf_false(monkeypatch, tmp_path):
     assert "clone" in calls[0]
     clone_idx = calls[0].index("clone")
     assert "core.autocrlf=false" in calls[0][clone_idx:]
+
+
+@pytest.mark.asyncio
+async def test_ingest_document_partial_failure_and_retry_exhaustion(monkeypatch):
+    from arq import Retry
+
+    from kubeguide.workers import ingest as worker_ingest
+
+    items_db = {
+        1: SimpleNamespace(
+            id=1, status="queued", attempts=0, pages=0, error="", record={"path": "ok.md"}
+        ),
+        2: SimpleNamespace(
+            id=2, status="queued", attempts=0, pages=0, error="", record={"path": "perm.md"}
+        ),
+        3: SimpleNamespace(
+            id=3, status="queued", attempts=0, pages=0, error="", record={"path": "temp.md"}
+        ),
+        4: SimpleNamespace(
+            id=4, status="queued", attempts=2, pages=0, error="", record={"path": "exhaust.md"}
+        ),
+    }
+
+    class FakeSession:
+        async def get(self, _model, item_id):
+            return items_db.get(item_id)
+
+        async def commit(self):
+            return None
+
+        async def rollback(self):
+            return None
+
+    class FakeSessionCtx:
+        async def __aenter__(self):
+            return FakeSession()
+
+        async def __aexit__(self, *args):
+            return None
+
+    async def fake_process(_ctx, _session, item):
+        p = item.record["path"]
+        if p == "ok.md":
+            return ("done", 3)
+        if p == "perm.md":
+            raise Permanent("parse: empty")
+        raise RuntimeError("transient network blip")
+
+    monkeypatch.setattr(worker_ingest, "process", fake_process)
+    ctx = {
+        "settings": SimpleNamespace(ingest_max_tries=3),
+        "sessionmaker": lambda: FakeSessionCtx(),
+    }
+
+    # Item 1 succeeds cleanly even alongside failures in the same batch.
+    assert await worker_ingest.ingest_document(ctx, 1) == "done"
+    assert items_db[1].status == "done"
+    assert items_db[1].pages == 3
+
+    # Item 2 records permanent dead-letter failure without ARQ retry.
+    assert await worker_ingest.ingest_document(ctx, 2) == "failed"
+    assert items_db[2].status == "failed"
+    assert "parse: empty" in items_db[2].error
+
+    # Item 3 re-queues and raises ARQ Retry before max_tries is exhausted.
+    with pytest.raises(Retry):
+        await worker_ingest.ingest_document(ctx, 3)
+    assert items_db[3].status == "queued"
+    assert items_db[3].attempts == 1
+    assert "try 1 failed" in items_db[3].error
+
+    # Item 4 exhausts max_tries (3/3) and transitions cleanly to failed dead-letter.
+    assert await worker_ingest.ingest_document(ctx, 4) == "failed"
+    assert items_db[4].status == "failed"
+    assert "gave up after 3 tries" in items_db[4].error

@@ -158,6 +158,19 @@ class FakeIngestRepo:
     async def failed_records(self):
         return [dict(d["record"]) for d in self.dead if "record" in d]
 
+    async def summary(self):
+        counts = {"queued": 0, "running": 0, "done": 0, "skipped": 0, "failed": 0}
+        for item in self.items.values():
+            st = item.get("status", "queued")
+            counts[st] = counts.get(st, 0) + 1
+        return {
+            "jobs": len(self.jobs),
+            "items": counts,
+            "documents_stored": len(self.known),
+            "parse_failures": len(self.dead),
+            "dead_letter_items": len(self.dead),
+        }
+
 
 class FakeQueue:
     """In-memory job queue for API unit tests."""

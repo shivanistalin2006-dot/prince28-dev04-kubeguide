@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kubeguide.db.models import Document, IngestItem, IngestJob, ParseFailure
@@ -140,6 +140,39 @@ class IngestRepository:
     async def failed_records(self) -> list[dict[str, Any]]:
         """Return manifest record payloads for active dead-letter items."""
         return [dict(item.record) for item in await self._latest_failed_items()]
+
+    async def summary(self) -> dict[str, Any]:
+        """Return read-only observability metrics for jobs, items, docs, and parse failures."""
+        jobs_count = int(
+            (await self.session.scalar(select(func.count()).select_from(IngestJob))) or 0
+        )
+        item_rows = (
+            await self.session.execute(
+                select(IngestItem.status, func.count()).group_by(IngestItem.status)
+            )
+        ).all()
+        item_counts = {"queued": 0, "running": 0, "done": 0, "skipped": 0, "failed": 0}
+        for st, cnt in item_rows:
+            item_counts[str(st)] = int(cnt)
+        docs_count = int(
+            (
+                await self.session.scalar(
+                    select(func.count()).select_from(Document).where(Document.doc_type != "record")
+                )
+            )
+            or 0
+        )
+        parse_failure_count = int(
+            (await self.session.scalar(select(func.count()).select_from(ParseFailure))) or 0
+        )
+        dead_count = len(await self._latest_failed_items())
+        return {
+            "jobs": jobs_count,
+            "items": item_counts,
+            "documents_stored": docs_count,
+            "parse_failures": parse_failure_count,
+            "dead_letter_items": dead_count,
+        }
 
     async def unfinished_items(self, timeout_seconds: int) -> list[int]:
         """Recover abandoned running items and return all queued item IDs to re-enqueue."""

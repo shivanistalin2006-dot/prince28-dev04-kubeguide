@@ -437,6 +437,19 @@ During the 50-document extraction batch on Groq (`openai/gpt-oss-20b`), sending 
 - **LLM free-tier quotas:** Gemini returns HTTP `429` quota exceeded and Groq `openai/gpt-oss-20b` exhausted its `200k` TPD quota earlier (currently using `openai/gpt-oss-120b` in local `.env` at `INGEST_RPM=3.5`).
 - **Pending release steps:** Provision Render Redis + configure `REDIS_URL`, `WORKER_IN_API=true`, and `ADMIN_TOKEN` on Render; commit and push `feat/day-10-queue`; verify CI (including PostgreSQL integration tests); merge PR; verify live `POST /v1/ingest` on `https://kubeguide.onrender.com`; and publish annotated tag `week-2`.
 
+## Post-Merge Hardening & Audit Addendum (2026-11-30)
+
+- **PR #20 (`8200cf3`) — CRLF vs LF SHA-256 normalization:** Preserves strict SHA-256 verification for HTTP downloads while normalizing `LF <-> CRLF` for `via="git"` manifest records and cloning with `core.autocrlf=false`.
+- **PR #21 (`0b97c84`) — Smoke-test retry & shared deadline:** `scripts/smoke.py` retries transport errors (`URLError`, `TimeoutError`, `HTTPException`, `OSError`) and `502`/`503`/`504` responses within a shared `time.monotonic()` budget while failing immediately on permanent `4xx` responses.
+- **Local Quality, Parsing, Gateway & Stretch Enhancements:**
+  - `src/kubeguide/ingest/parse.py` & `scripts/parse_corpus.py`: ensured `pymupdf.Document` cleanup via context managers, added recoverable vs permanent parse error classification (`is_recoverable_parse_error`), and duplicate SHA-256 / path protection in `select_entries_to_process()`.
+  - `src/kubeguide/llm/gateway.py` & `src/kubeguide/llm/extract.py`: added strict malformed HTTP `200` JSON/SSE handling triggering fallback without secret leakage, plus `classify_extraction_error()` and `metadata_completeness()`.
+  - `src/kubeguide/ingest/audit.py` & `scripts/corpus_audit.py`: offline integrity and parse/extraction coverage audit (`422` manifest entries, `404` parseable / `1,675` pages, `18` frontmatter-only `_index.md` empty failures, `0` missing/corrupt/scanned files).
+  - `eval/troubleshooting_scenarios.jsonl`, `src/kubeguide/llm/benchmark.py`, & `scripts/eval_scenarios.py`: 30-scenario local citation benchmark reaching `24/30` (`80.0%`) Top-1 and `27/30` (`90.0%`) Top-2 readiness without live LLM calls.
+  - **Open Production Operations (Requiring Approval):** Re-queuing dead-letter item `41` (`kubectl-whats-next.md`) and running remaining extraction for `265` pending / `2` errored / `9` un-ingested manifest entries via `POST /v1/ingest`.
+
+---
+
 ## Answer key
 
 Mapped each of the `10` evaluation questions from `docs/QUESTIONS.md` against the parsed local corpus (`data/manifest.jsonl` -> `parse_file()`):

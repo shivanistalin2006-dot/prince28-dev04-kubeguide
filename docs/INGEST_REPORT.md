@@ -58,3 +58,10 @@ Measured pages are slightly higher than Monday's `3,000`-char page estimate beca
    duplicating rows in `documents`.
 3. Comparing actual extracted pages and tokens against Monday's `docs/CAPACITY.md` estimate
    highlights where cleaning boilerplates and HTML nav affects real token volume.
+
+## Latest Read-Only Production Snapshot & Local Audits (2026-11-30)
+
+- **Live `/v1/documents` + `/v1/ingest/dead-letter` (read-only GET):** `409` stored documents (`399` `text`, `10` `html`), `142` `extract_v1` completed, `2` extraction errors, `265` awaiting metadata extraction, and `4` active dead-letter items (`3` permanent `parse: empty` Hugo `_index.md` files plus `item_id=41` `kubectl-whats-next.md` from before the CRLF/LF worker fix).
+- **Reproducible Local Audits (no production writes or LLM calls):**
+  - `uv run python scripts/corpus_audit.py`: `422` manifest entries (`0` missing files, `0` SHA mismatches), `404` parseable (`1,675` pages, `4,074,952` chars), `18` permanent `parse: empty` `_index.md` files.
+  - `uv run python scripts/eval_scenarios.py`: `27/30` (`90.0%`) Top-2 and `24/30` (`80.0%`) Top-1 deterministic retrieval readiness across `eval/troubleshooting_scenarios.jsonl`.

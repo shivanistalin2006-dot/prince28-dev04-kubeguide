@@ -19,6 +19,7 @@ A Kubernetes assistant for on-call engineers that explains errors, objects and k
 - **Chat API:** `https://kubeguide.onrender.com/v1/chat` (streaming SSE and JSON responses)
 - **LLM Status:** `https://kubeguide.onrender.com/v1/llm/status` (primary/fallback circuit breaker status)
 - **Usage & Bill:** `https://kubeguide.onrender.com/v1/usage` (daily calls, token usage, and INR cost)
+- **Ingestion Queue & Dead-Letter:** `POST /v1/ingest` (`X-Admin-Token` required), `GET /v1/ingest/summary`, `GET /v1/ingest/dead-letter`, `GET /v1/ingest/{job_id}`
 
 ### Documentation & Guides
 - [Architecture & Design](docs/ARCHITECTURE.md): System components, dataflow, and reliability model.
@@ -91,3 +92,5 @@ Stop with `Ctrl+C`, then `docker compose down`. Add `-v` to also delete the data
 | Integration tests (needs `docker compose up`) | `make test-integration` | `uv run poe test-integration` |
 | Coverage report | `make cov` | `uv run poe cov` |
 | Lint and format check | `make lint` | `uv run poe lint` |
+| Corpus integrity & coverage audit | — | `uv run python scripts/corpus_audit.py` |
+| 30-scenario local citation benchmark | — | `uv run python scripts/eval_scenarios.py` |

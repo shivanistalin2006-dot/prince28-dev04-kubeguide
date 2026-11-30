@@ -239,12 +239,11 @@ The complete list, with a sha256 fingerprint of every file, is `data/manifest.js
 
 ## Ingestion & Parsing Coverage
 
-- **Raw Files in Corpus:** 422 files (412 Markdown/YAML in `data/raw/k8s-docs/`, 10 HTML in `data/raw/kubernetes-io/`)
-- **Parsed into PostgreSQL:** 422 files
-- **Parsing Coverage:** 100.0% (422 / 422 files)
-- **Dead-letter Failures:** 0 unresolved failures in `parse_failures`
+- **Manifest Corpus:** `422` files (`412` Markdown files from `kubernetes/website` pinned at commit `bc2d2df8e3c4f55941c0fa62bbb9e7d3edf17fdd`, plus `10` HTML pages from `kubernetes.io`; `data/raw/` excluded from Git).
+- **Local Deterministic Parse Audit (`uv run python scripts/corpus_audit.py`):** `404` parseable documents (`1,675` pages, `4,074,952` chars / ~`1,018,738` estimated tokens) and `18` Hugo section `_index.md` files containing only YAML frontmatter that raise permanent `parse: empty` failures (`0` scanned PDFs, `0` unsupported files, `0` missing files).
+- **Live Neon Database Snapshot (`2026-11-30` read-only API check):** `409` documents stored (`399` `text`, `10` `html`), `142` with successful `extract_v1` metadata, `2` with extraction errors, `265` awaiting metadata extraction, and `4` dead-letter queue items (`3` permanent `parse: empty` `_index.md` files + `1` recoverable pre-CRLF-fix `kubectl-whats-next.md` failure).
 
 ## Known gaps
 
-- Release notes and deprecated API migration guides for the remaining 3 previous versions will be added in the full corpus phase.
-- Reference documentation for API groups outside core workloads (e.g. specialized CRDs) are excluded from the start target.
+- `18` frontmatter-only `_index.md` files in `k8s-docs` produce no body text (`parse: empty`), `265` stored documents await LLM metadata extraction, and `10` remaining manifest entries await background ingestion on production.
+- Release notes and deprecated API migration guides for additional historical versions can be added in subsequent expansion phases.

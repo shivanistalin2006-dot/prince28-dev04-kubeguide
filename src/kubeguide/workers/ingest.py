@@ -22,7 +22,9 @@ from arq import Retry
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kubeguide.db.chunks import ChunkRepository
 from kubeguide.db.models import Document, IngestItem
+from kubeguide.ingest.chunk import chunk_pages
 from kubeguide.ingest.fetch import RETRYABLE, HostGate, Robots, Source, fetch_one
 from kubeguide.ingest.parse import ParseError, parse_file
 from kubeguide.ingest.store import record_parse_failure, store_parsed_doc
@@ -211,6 +213,8 @@ async def process(ctx: dict[str, Any], session: AsyncSession, item: IngestItem) 
         pages = int((document.metadata_ or {}).get("pages", 0))
         task = ctx.get("extract")
         note = (document.metadata_ or {}).get("extract") or {}
+        chunks = ChunkRepository(session)
+        problem = ""
         if task and (note.get("prompt") != task["version"] or "error" in note):
             await ctx["pace"].wait()
             text = await document_text(session, document.id, max_chars=task["chars"])
@@ -224,8 +228,24 @@ async def process(ctx: dict[str, Any], session: AsyncSession, item: IngestItem) 
             await save(session, document, result, task["version"])
             if result.record is None:
                 last_err = result.errors[-1] if result.errors else "unknown extraction error"
-                raise Permanent(f"extract: {last_err[:200]}")
+                problem = f"extract: {last_err[:200]}"
+            else:
+                await chunks.refresh_metadata(document)
+                status = "done"
+
+        settings = ctx.get("settings")
+        if settings is not None and not await chunks.exists(document.id, settings.chunk_strategy):
+            pieces = chunk_pages(
+                await chunks.pages(document.id),
+                settings.chunk_strategy,
+                settings.chunk_tokens,
+                settings.chunk_overlap,
+            )
+            await chunks.replace(document, settings.chunk_strategy, pieces)
             status = "done"
+
+        if problem:
+            raise Permanent(problem)
 
         return status, pages
 

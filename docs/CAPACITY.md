@@ -44,3 +44,17 @@ Assumptions: 4 characters per token, 400-token chunks, 768-dimension embeddings 
 
 4. **What changes if the corpus grows 10 times?**
    At 10x scale (25,000 pages), storage reaches ~260 MB (still within Neon's 500 MB limit) and embedding costs remain low at ~$3.20 (Rs 304). Query latency would require ivfflat or hnsw vector indexes to maintain sub-50ms search times.
+
+<!-- vectors:start -->
+Measured today: 3,713 chunks from 283 files = 13.1 chunks per file, 763,845 tokens.
+
+| | Today | Full target (500 files) |
+| --- | ---: | ---: |
+| Chunks | 3,713 | 6,560 |
+| Vectors at 768 numbers | 11.4 MB | 20.2 MB |
+| The same at 3072 numbers | 45.6 MB | 80.6 MB |
+| The same at 256 numbers | 3.8 MB | 6.7 MB |
+| Embedding everything once, list price | Rs 10.88 | Rs 19.23 |
+
+Rule: memory = chunks x numbers per vector x 4 bytes. Allow the same again for the index. For 1,000,000 chunks at 768 numbers: 3.1 GB just for the vectors.
+<!-- vectors:end -->

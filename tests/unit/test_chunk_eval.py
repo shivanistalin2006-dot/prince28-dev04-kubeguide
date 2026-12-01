@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 from kubeguide.ingest.chunk_eval import (
     compare_chunk_strategies,
@@ -126,10 +128,12 @@ def test_load_local_parsed_corpus_and_cli_execution(tmp_path):
     assert args.format == "json"
 
     out_file = tmp_path / "report.json"
+    script_path = Path("scripts/eval_chunks.py").resolve()
+    clean_env = {k: v for k, v in os.environ.items() if k != "APP_ENV"}
     proc = subprocess.run(
         [
             sys.executable,
-            "scripts/eval_chunks.py",
+            str(script_path),
             "--manifest",
             str(manifest),
             "--format",
@@ -137,6 +141,8 @@ def test_load_local_parsed_corpus_and_cli_execution(tmp_path):
             "--out",
             str(out_file),
         ],
+        cwd=tmp_path,
+        env=clean_env,
         capture_output=True,
         text=True,
         check=True,

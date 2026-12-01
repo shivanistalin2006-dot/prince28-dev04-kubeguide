@@ -12,7 +12,6 @@ import json
 import sys
 from pathlib import Path
 
-from kubeguide.config import get_settings
 from kubeguide.ingest.chunk_eval import (
     compare_chunk_strategies,
     format_chunk_eval_markdown,
@@ -38,11 +37,7 @@ def build_arg_parser(
 
 
 def main() -> int:
-    settings = get_settings()
-    parser = build_arg_parser(
-        default_tokens=settings.chunk_tokens,
-        default_overlap=settings.chunk_overlap,
-    )
+    parser = build_arg_parser()
     args = parser.parse_args()
     corpus_docs, skipped = load_local_parsed_corpus(args.manifest, limit=args.limit)
     report = compare_chunk_strategies(

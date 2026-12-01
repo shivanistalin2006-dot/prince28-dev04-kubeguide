@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from logging.config import fileConfig
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -338,3 +340,14 @@ async def test_ingest_document_retries_and_gives_up_on_chunk_persistence_failure
     assert classify_chunk_error(ChunkMetadataError("x")) == "invalid_metadata"
     assert classify_chunk_error(ValueError("unknown strategy")) == "invalid_strategy"
     assert any("category=persistence_error" in rec.message for rec in caplog.records)
+
+
+def test_alembic_env_keeps_kubeguide_loggers_enabled():
+    chunk_logger = logging.getLogger("kubeguide.chunks")
+    worker_logger = logging.getLogger("kubeguide.worker")
+    env_text = Path("migrations/env.py").read_text(encoding="utf-8")
+    assert "disable_existing_loggers=False" in env_text
+
+    fileConfig("alembic.ini", disable_existing_loggers=False)
+    assert chunk_logger.disabled is False
+    assert worker_logger.disabled is False

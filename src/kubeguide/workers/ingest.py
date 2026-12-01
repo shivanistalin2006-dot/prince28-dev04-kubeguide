@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kubeguide.db.chunks import ChunkRepository, classify_chunk_error
 from kubeguide.db.models import Document, IngestItem
 from kubeguide.ingest.chunk import chunk_pages
+from kubeguide.ingest.embed import EmbeddingError, embed_chunks
 from kubeguide.ingest.fetch import RETRYABLE, HostGate, Robots, Source, fetch_one
 from kubeguide.ingest.parse import ParseError, parse_file
 from kubeguide.ingest.store import record_parse_failure, store_parsed_doc
@@ -285,6 +286,24 @@ async def process(ctx: dict[str, Any], session: AsyncSession, item: IngestItem) 
                         classify_chunk_error(error),
                     )
                     raise
+
+        embedder = ctx.get("embedder")
+        if embedder is not None and settings is not None:
+            try:
+                made = await embed_chunks(
+                    session,
+                    embedder,
+                    settings.chunk_strategy,
+                    batch=settings.embed_batch,
+                    pace=ctx.get("embed_pace"),
+                    document_id=document.id,
+                )
+            except EmbeddingError as error:
+                if error.status in (400, 401, 403, 404):
+                    raise Permanent(f"embed: {error}") from error
+                raise
+            if made["embedded"]:
+                status = "done"
 
         if problem:
             raise Permanent(problem)

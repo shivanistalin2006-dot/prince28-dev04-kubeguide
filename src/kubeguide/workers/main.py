@@ -14,6 +14,7 @@ from kubeguide.config import Settings, get_settings
 from kubeguide.db.ingest_jobs import IngestRepository
 from kubeguide.db.llm_calls import record_llm_call
 from kubeguide.db.session import make_engine, make_sessionmaker
+from kubeguide.ingest.embed import TokenPace, build_embedder
 from kubeguide.ingest.fetch import make_client
 from kubeguide.llm.doc_meta import DocMeta
 from kubeguide.llm.gateway import build_gateway
@@ -64,6 +65,8 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["sessionmaker"] = sessionmaker
     ctx["http"] = make_client()
     ctx["pace"] = Pace(settings.ingest_rpm)
+    ctx["embedder"] = build_embedder(settings)
+    ctx["embed_pace"] = TokenPace(settings.embed_tpm)
 
     async def recorder(data: dict[str, Any]) -> None:
         async with sessionmaker() as session:
@@ -93,7 +96,10 @@ async def startup(ctx: dict[str, Any]) -> None:
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
-    """Dispose HTTP client and database engine when the worker exits."""
+    """Dispose HTTP client, embedder, and database engine when the worker exits."""
+    embedder = ctx.get("embedder")
+    if embedder is not None and hasattr(embedder, "aclose"):
+        await embedder.aclose()
     http = ctx.get("http")
     if http is not None:
         await http.aclose()

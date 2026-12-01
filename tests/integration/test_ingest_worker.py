@@ -13,8 +13,9 @@ from sqlalchemy import delete, func, select
 
 from kubeguide.config import Settings
 from kubeguide.db.ingest_jobs import IngestRepository
-from kubeguide.db.models import Chunk, Document, IngestItem, IngestJob, ParseFailure
+from kubeguide.db.models import Chunk, Document, EmbeddingCache, IngestItem, IngestJob, ParseFailure
 from kubeguide.db.session import make_engine, make_sessionmaker
+from kubeguide.ingest.embed import FakeEmbedder
 from kubeguide.llm.doc_meta import DocMeta
 from kubeguide.llm.gateway import FakeLLM, LLMGateway
 from kubeguide.workers.ingest import Pace, ingest_document
@@ -326,6 +327,62 @@ async def test_worker_chunks_document_even_when_extract_fails(settings: Settings
     finally:
         await ctx["http"].aclose()
         async with sessionmaker() as session:
+            await session.execute(delete(Document).where(Document.sha256 == sha))
+            await session.execute(delete(IngestJob))
+            await session.commit()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_worker_embeds_chunks_and_caches_vectors(settings: Settings, tmp_path):
+    engine = make_engine(settings)
+    sessionmaker = make_sessionmaker(engine)
+
+    doc_file = tmp_path / "embed_worker.md"
+    doc_file.write_text("# Embeddings\n\nVectors are cached by chunk sha256.", encoding="utf-8")
+    sha = hashlib.sha256(doc_file.read_bytes()).hexdigest()
+
+    rec = {
+        "url": "https://example.com/embed_worker.md",
+        "source": "example",
+        "licence": "CC BY 4.0",
+        "via": "http",
+        "path": str(doc_file),
+        "sha256": sha,
+        "status": "downloaded",
+    }
+    embedder = FakeEmbedder(model="fake-worker-embed", dims=16)
+    ctx = {
+        "settings": settings,
+        "sessionmaker": sessionmaker,
+        "http": httpx.AsyncClient(),
+        "pace": Pace(0),
+        "gateway": LLMGateway(primary=FakeLLM(), fallback=FakeLLM()),
+        "extract": None,
+        "embedder": embedder,
+    }
+    try:
+        async with sessionmaker() as session:
+            repo = IngestRepository(session)
+            _, ids = await repo.create([rec])
+
+        assert await ingest_document(ctx, ids[0]) == "done"
+        calls_after_first = embedder.calls
+        assert calls_after_first == 1
+
+        async with sessionmaker() as session:
+            cached = await session.scalar(
+                select(func.count())
+                .select_from(EmbeddingCache)
+                .where(EmbeddingCache.model == embedder.model)
+            )
+            assert (cached or 0) >= 1
+    finally:
+        await ctx["http"].aclose()
+        async with sessionmaker() as session:
+            await session.execute(
+                delete(EmbeddingCache).where(EmbeddingCache.model == embedder.model)
+            )
             await session.execute(delete(Document).where(Document.sha256 == sha))
             await session.execute(delete(IngestJob))
             await session.commit()

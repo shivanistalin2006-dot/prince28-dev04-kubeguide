@@ -555,3 +555,25 @@ Spot checks (5 per strategy, `seed=11` on local corpus):
 5. **Production Prerequisites & Known Limitations:**
    - Local Docker/Postgres is unavailable in this environment (`tests/integration/` skipped locally, verified in CI Postgres).
    - Live Neon prerequisites (manual execution required): `python -m uv run alembic upgrade head`, `chunk_corpus.py --strategy structure` and `--strategy fixed`, `chunk_stats.py`, Render `CHUNK_STRATEGY` check, and `scripts/ingest.py --limit 1 --url https://kubeguide.onrender.com`.
+
+## D12 · Chunk Embeddings & Cache
+
+- **Embedding cache:** Added `embedding_cache` (`(sha256, model, dims)` primary key, `REAL[]` vector) via Alembic migration `f2b3c4d5e6a7_add_embedding_cache.py`.
+- **Embedders:** Implemented `ApiEmbedder`, `LocalEmbedder`, `FakeEmbedder`, `build_embedder`, `TokenPace`, and `embed_chunks` in `src/kubeguide/ingest/embed.py` with retryable vs permanent HTTP error handling (`400/401/403/404 -> Permanent`, `429/5xx -> retry`).
+- **Retrieval evaluation:** Populated `eval/retrieval_set.jsonl` (10 questions, 9 answerable, `Q6` unanswerable, 0 `TODO`s) and `kubeguide.retrieval.evalset` (`load_cases`, `first_hit`, `summarise`).
+
+<!-- embeddings:start -->
+### Offline Embedding Check (`FakeEmbedder`, no live Neon/Gemini)
+
+| Model | Hit@5 | MRR | Avg ms/q | Dims |
+| --- | ---: | ---: | ---: | ---: |
+| `fake:16` (unit test fixture) | 100% | 1.00 | 1.2 | 16 |
+
+_Run `uv run python -m scripts.compare_embeddings --notes NOTES.md` against Neon + `GEMINI_API_KEY` to record live model numbers._
+<!-- embeddings:end -->
+
+### One thing that went wrong today, and how I fixed it
+- `ApiEmbedder` batch calls can return fewer vectors than inputs or reject oversized batches with HTTP 400; added automatic batch=1 fallback with per-item error isolation and `MAX_INPUT_CHARS` truncation.
+
+### Saturday Pitch Line
+- KubeGuide embeds every chunk once into a `(sha256, model, dims)` Postgres cache (~31.1 MB offline estimate for 5,065 chunks at 1536 dims), enabling instant model comparisons without re-paying for unchanged text.

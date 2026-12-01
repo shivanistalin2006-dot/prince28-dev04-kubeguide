@@ -1,0 +1,10 @@
+{"q": "Why does a Pod enter CrashLoopBackOff immediately after startup with exit code 137?", "expect": [{"doc": "pod-lifecycle", "page": 2}]}
+{"q": "How do I migrate existing PodSecurityPolicy resources to Pod Security Admission in Kubernetes 1.25+?", "expect": [{"doc": "deprecation-guide", "page": 2}]}
+{"q": "What causes an ImagePullBackOff error when pulling an image from a private container registry?", "expect": [{"doc": "pull-image-private-registry", "page": 3}]}
+{"q": "What is the recommended way to configure resource requests and limits to prevent OOMKilled containers?", "expect": [{"doc": "manage-resources-containers", "page": 2}]}
+{"q": "How do I troubleshoot a Kubernetes Service whose Endpoints list shows <none>?", "expect": [{"doc": "debug-service", "page": 4}]}
+{"q": "What will the Chennai logistics internal staging database root password be next month?", "expect": []}
+{"q": "When was networking.k8s.io/v1beta1 Ingress deprecated, and what schema changes are required for networking.k8s.io/v1?", "expect": [{"doc": "deprecation-guide", "page": 3}]}
+{"q": "How does the Horizontal Pod Autoscaler compute desired replica count when scaling on memory utilization?", "expect": [{"doc": "horizontal-pod-autoscale", "page": 1}]}
+{"q": "How should an engineer resolve a NodeNotReady condition triggered by DiskPressure?", "expect": [{"doc": "node-pressure-eviction", "page": 6}]}
+{"q": "What RBAC Role and RoleBinding verbs are needed for a ServiceAccount to watch ConfigMaps in a single namespace?", "expect": [{"doc": "rbac", "page": 6}]}

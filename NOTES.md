@@ -563,17 +563,39 @@ Spot checks (5 per strategy, `seed=11` on local corpus):
 - **Retrieval evaluation:** Populated `eval/retrieval_set.jsonl` (10 questions, 9 answerable, `Q6` unanswerable, 0 `TODO`s) and `kubeguide.retrieval.evalset` (`load_cases`, `first_hit`, `summarise`).
 
 <!-- embeddings:start -->
-### Offline Embedding Check (`FakeEmbedder`, no live Neon/Gemini)
+| Model @ size | Hit@5 | MRR | Vectors | MB | ms per question | Best score: answerable (median) | unanswerable (max) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| local:BAAI/bge-small-en-v1.5 @ 384 | 67% | 0.45 | 3713 | 5.7 | 48 | 0.83 | 0.66 |
 
-| Model | Hit@5 | MRR | Avg ms/q | Dims |
-| --- | ---: | ---: | ---: | ---: |
-| `fake:16` (unit test fixture) | 100% | 1.00 | 1.2 | 16 |
-
-_Run `uv run python -m scripts.compare_embeddings --notes NOTES.md` against Neon + `GEMINI_API_KEY` to record live model numbers._
+Rank of the first right chunk for every question (- = not found):
+| # | Question | local:BAAI/bge-small-en-v1.5 @ 384 |
+| ---: | --- | ---: |
+| 1 | Why does a Pod enter CrashLoopBackOff immediately after startup with e | 12 |
+| 2 | How do I migrate existing PodSecurityPolicy resources to Pod Security  | 4 |
+| 3 | What causes an ImagePullBackOff error when pulling an image from a pri | 1 |
+| 4 | What is the recommended way to configure resource requests and limits  | 11 |
+| 5 | How do I troubleshoot a Kubernetes Service whose Endpoints list shows  | 4 |
+| 6 | When was networking.k8s.io/v1beta1 Ingress deprecated, and what schema | 1 |
+| 7 | How does the Horizontal Pod Autoscaler compute desired replica count w | 12 |
+| 8 | How should an engineer resolve a NodeNotReady condition triggered by D | 1 |
+| 9 | What RBAC Role and RoleBinding verbs are needed for a ServiceAccount t | 4 |
 <!-- embeddings:end -->
 
 ### One thing that went wrong today, and how I fixed it
-- `ApiEmbedder` batch calls can return fewer vectors than inputs or reject oversized batches with HTTP 400; added automatic batch=1 fallback with per-item error isolation and `MAX_INPUT_CHARS` truncation.
+- Gemini's OpenAI-compatible `/v1beta/openai/embeddings` response omitted the `"index"` field inside `payload["data"]` items, causing `item["index"]` in `ApiEmbedder._post` to raise `KeyError`. Fixed in [src/kubeguide/ingest/embed.py](file:///C:/Users/Lenovo/.gemini/antigravity/scratch/KubeGuide/src/kubeguide/ingest/embed.py#L119) using `item.get("index", 0)`. Also hit Google's Free Tier `1,000` requests/day quota (`EmbedContentRequestsPerDayPerProjectPerModel-FreeTier`) on `gemini-embedding-001` at `832 / 3,689` chunks (`2,857` remaining, all `832` preserved cleanly in Neon `embedding_cache`), so we ran the full `3,689`-chunk verification and evaluation using `local:BAAI/bge-small-en-v1.5` (`384` dims, `0` quota cost).
+- `ApiEmbedder` also includes `MAX_INPUT_CHARS` truncation and automatic `batch = 1` fallback when endpoints return HTTP 400 or fewer vectors than requested.
+
+### D12 · Summary, Stretch Evaluations & Model Notes
+- **Local CPU full-corpus & cache-hit (`local:BAAI/bge-small-en-v1.5 @ 384`, strategy `structure`):**
+  - Full-corpus completion run: `3,145` remaining chunks embedded (`623,586` tokens, `197` batches, `2,143 s`, `4.8 MB`; `3,689` total unique texts in cache).
+  - Second cache-hit verification run: `3689 in the cache, 0 to embed`, `embedded=0 tokens=0 requests=0`.
+- **Gemini partial cache (`gemini-embedding-001 @ 768`):** `832 / 3,689` unique chunks cached before hitting Google Free Tier daily limit (`retryDelay: 52011s`). Remaining `2,857` `gemini-embedding-001` chunks and live `gemini-embedding-2` vs `gemini-embedding-001` comparison await daily quota reset / billing tier.
+- **Model & retrieval analysis (`local:BAAI/bge-small-en-v1.5 @ 384`, `3,713` Neon vectors):**
+  - Achieved **Hit@5 = `67%`** (`6/9` answerable) and **MRR = `0.45`** at **`48 ms/question`** (`5.7 MB`). A `256`-dim prefix slice dropped to **Hit@5 = `56%`** (`5/9`, MRR `0.44`), confirming `bge-small-en` loses precision when truncated.
+  - Missed-in-top-5 questions (`Q1` rank `12`, `Q4` rank `11`, `Q8` rank `12`): `Q1` retrieved `Pod lifetime p.5` (`0.826`, about `CrashLoopBackOff`) instead of expected `p.2`; `Q4` retrieved a cross-link chunk mentioning `[Memory and CPU limits]` (`0.828`); `Q8` retrieved `HPA Algorithm details p.3` (`0.816`) above `p.1`.
+  - **Refusal threshold (`How far is "far"?` — S2):** Lowest answerable top-1 score = **`0.757`** (`Q9`), median = **`0.826`**, unanswerable `Q6` max = **`0.660`**. Thresholds `0.68`, `0.71`, and `0.75` yield **`0` false acceptances and `0` false refusals** (`0.71` midpoint).
+  - **Fixed vs structure (`S1` on 77 shared Neon docs, `Q1–Q5, Q7, Q10`):** `structure` (`998` vectors) scored `Hit@5 = 86%` (`MRR = 0.58`); `fixed` (`723` vectors) scored `Hit@5 = 100%` (`MRR = 0.65`) by merging short subsections, while `structure` preserves clean sentence/table boundaries (`CHUNK_STRATEGY` remains `structure` pending full Gemini M5 comparison).
+  - **Tamil Q1 & Cosine by hand (`S3`):** Tamil Q1 (`"Pod ஏன் தொடங்கியவுடன் exit code 137 உடன் CrashLoopBackOff ஆகிறது?"`) on English `bge-small-en-v1.5` reached `Pod lifetime p.5` (`0.806`, expected `p.2` rank `13`) via shared English technical tokens. Word-order check (`cosine`): `FakeEmbedder("fee for late payment", "late payment fee") = 0.8660` vs `LocalEmbedder = 0.9861`.
 
 ### Saturday Pitch Line
-- KubeGuide embeds every chunk once into a `(sha256, model, dims)` Postgres cache (~31.1 MB offline estimate for 5,065 chunks at 1536 dims), enabling instant model comparisons without re-paying for unchanged text.
+- "Every chunk of KubeGuide is embedded into a `(sha256, model, dims)` Postgres cache so reruns cost `0` requests. On all `3,713` corpus chunks with `local:BAAI/bge-small-en-v1.5` (384 dims), retrieval hit **67% Hit@5** (`0.45` MRR, `0.660` unanswerable max vs `0.757` lowest answerable). At the `2,500`-page full target (`7,426` chunks), `768`-dim vectors take `22.8 MB` and `Rs 21.77` list price to embed once — with live Gemini `001` vs `2` comparison queued after daily Free Tier quota resets."

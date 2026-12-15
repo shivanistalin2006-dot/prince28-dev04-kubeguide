@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from kubeguide.api.deps import get_ingest_repo, get_manifest, get_queue
 from kubeguide.api.main import create_app
 from kubeguide.config import Settings
-from tests.unit.conftest import FakeIngestRepo, FakeQueue
+from tests.conftest import FakeIngestRepo, FakeQueue
 
 
 def test_ingest_post_requires_admin_token(client: TestClient):

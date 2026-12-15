@@ -602,3 +602,48 @@ Rank of the first right chunk for every question (- = not found):
 
 ### Saturday Pitch Line
 - "Every chunk of KubeGuide is a 384/768-number vector cached by `(sha256, model, dims)` so reruns send `0` requests (`embedded=0, requests=0`). Comparing two real models across all `3,713` chunks, `local:BAAI/bge-small-en-v1.5` beat `all-MiniLM-L6-v2` on MRR (`0.45` vs `0.43`, both `67%` Hit@5, finding all 9/9 answerable questions vs 8/9), with a `0.660` unanswerable max vs `0.757` lowest answerable score. At our `2,500`-page full target (`7,426` chunks), `768`-dim vectors take `22.8 MB` and `Rs 21.77` list price once."
+
+## D13 · The index: recall against speed
+
+<!-- index:start -->
+2,562 vectors, 50 queries, k = 10.
+
+| Search | recall@10 | p95 ms | median ms |
+| --- | ---: | ---: | ---: |
+| Exact (no index) | 100% | 270.4 | 256.1 |
+| HNSW, ef_search = 10 | 100% | 314.9 | 255.9 |
+| HNSW, ef_search = 40 | 100% | 356.5 | 274.7 |
+| HNSW, ef_search = 100 | 100% | 317.1 | 263.0 |
+
+EXPLAIN ANALYZE (ef_search = 10):
+
+```
+Limit  (cost=220.54..265.31 rows=10 width=12) (actual time=0.221..0.259 rows=10.00 loops=1)
+  Buffers: shared hit=242
+  ->  Index Scan using ix_chunks_embedding_hnsw on chunks  (cost=220.54..10016.47 rows=2188 width=12) (actual time=0.220..0.256 rows=10.00 loops=1)
+        Order By: (embedding <=> '[...]'::vector)
+        Filter: ((embedding IS NOT NULL) AND ((strategy)::text = 'structure'::text))
+        Index Searches: 1
+        Buffers: shared hit=242
+Planning:
+  Buffers: shared hit=1
+Planning Time: 0.086 ms
+Execution Time: 0.282 ms
+```
+<!-- index:end -->
+
+### D13 · Search
+
+- Question 1 (`CrashLoopBackOff`): `Pod lifetime` p.5 (`score=0.7638`) and `Pod Lifecycle` p.4 (`score=0.7540`) ranked #1–#2; PDF Q1 (`Deployment` vs `StatefulSet`) scored `0.8074` top-1. Unanswerable Q6 max top-1 score: `0.5635` (gap `0.200` vs CrashLoopBackOff, `0.244` vs Deployment/StatefulSet).
+- Filters I tried: `?doc_kind=concept` -> `5` results; `?doc_kind=does-not-exist` -> `0` results; `?Bad-Name=1` -> `400`. On selective `?year=2022` (`45 / 2,562` = `1.8%`), pgvector `0.8.7` (`hnsw.iterative_scan = strict_order`) returned all `5` results.
+- `ef_search` I keep: `40` (pgvector default), because on `2,562` vectors `ef_search = 10/40/100` all hit `100%` recall@10 (while `ef=1` dropped to `10%` and `ef=4` to `40%`), so `40` leaves recall headroom as we scale to `7,426` chunks while server HNSW execution is `< 0.3 ms` (`0.282 ms` at `ef=10`; ~`256 ms` median end-to-end includes Neon network round-trip).
+- Meaning without words (Stretch): `"my container stops automatically because it uses too much memory"` retrieved `Requests and limits` p.12 (`0.7194`) and `Resource Management for Pods and Containers` p.10 (`0.6466`) with zero shared error keywords.
+- `halfvec` (Stretch): storing `768`-dim vectors in 16-bit `halfvec` halves our `2,500`-page vector projection from `22.8 MB` to `11.4 MB`.
+- Live: `/v1/search` verified locally against Neon (`2,562` indexed vectors, `2.5s` including live Gemini query embed + Neon round-trip); awaiting Render CD deploy after PR merge for live `kubeguide.onrender.com/v1/search` latency.
+
+### One thing that went wrong today, and how I fixed it
+- `tests/unit/conftest.py` shadowed the unified `tests/conftest.py` (`FakeRepo` and `FakeIngestRepo` imports in `test_api.py` and `test_ingest_api.py`), and `tests/integration/test_ingest_worker.py` originally passed `FakeEmbedder(dims=16)` which would fail against the new `Vector(768)` column during worker indexing. Consolidated all shared unit/API fixtures + `FakeRetriever` into `tests/conftest.py`, updated those two imports, removed `tests/unit/conftest.py`, and set worker integration embedder dims to `settings.embed_dims` (`768`).
+- In `scripts/embed_corpus.py`, wrapped `index_embeddings()` so even if Gemini hits its `1,000/day` Free Tier quota mid-run after saving partial batches, all `2,562` cached `gemini-embedding-001 @ 768` vectors are immediately copied into `chunks.embedding`.
+
+### Saturday Pitch Line
+- "KubeGuide's chunks live in Postgres (`pgvector 0.8.7`) behind an HNSW cosine index (`m=16, ef_construction=64`). On `2,562` indexed vectors, exact scan took `270.4 ms` at p95 (`256.1 ms` median over Neon) and HNSW ran in `0.282 ms` on-server (`100%` recall@10 at `ef_search = 10/40/100` vs `10%`/`40%` at `ef=1`/`4`), so I kept `ef_search = 40`. Metadata filters run in the same query (`hnsw.iterative_scan = strict_order`) on `metadata` copied onto every chunk. Live: `GET /v1/search`."

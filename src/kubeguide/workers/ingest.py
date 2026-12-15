@@ -30,6 +30,7 @@ from kubeguide.ingest.fetch import RETRYABLE, HostGate, Robots, Source, fetch_on
 from kubeguide.ingest.parse import ParseError, parse_file
 from kubeguide.ingest.store import record_parse_failure, store_parsed_doc
 from kubeguide.llm.extract import document_text, extract, save
+from kubeguide.retrieval.vector import index_embeddings
 
 logger = logging.getLogger("kubeguide.worker")
 GITHUB_BLOB = re.compile(r"^https://github\.com/([^/]+/[^/]+)/blob/[^/]+/(.+)$")
@@ -302,7 +303,14 @@ async def process(ctx: dict[str, Any], session: AsyncSession, item: IngestItem) 
                 if error.status in (400, 401, 403, 404):
                     raise Permanent(f"embed: {error}") from error
                 raise
-            if made["embedded"]:
+            indexed = await index_embeddings(
+                session,
+                embedder.model,
+                embedder.dims,
+                settings.chunk_strategy,
+                document_id=document.id,
+            )
+            if made["embedded"] or indexed:
                 status = "done"
 
         if problem:

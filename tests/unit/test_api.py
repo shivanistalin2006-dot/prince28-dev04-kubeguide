@@ -5,7 +5,7 @@ from pydantic import ValidationError
 from kubeguide.api.deps import check_db, get_repo
 from kubeguide.api.main import create_app
 from kubeguide.config import Settings
-from tests.unit.conftest import FakeRepo
+from tests.conftest import FakeRepo
 
 
 def test_health_is_ok(client):

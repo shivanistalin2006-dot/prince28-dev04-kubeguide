@@ -58,3 +58,6 @@ Measured today: 3,713 chunks from 1,250 pages = 3.0 chunks per page, 763,845 tok
 
 Rule: memory = chunks x numbers per vector x 4 bytes. Allow the same again for the index. For 1,000,000 chunks at 768 numbers: 3.1 GB just for the vectors.
 <!-- vectors:end -->
+
+### Day 13 Note (`halfvec`)
+- Storing the `2,500`-page target (`7,426` chunks at `768` dimensions) in 16-bit `halfvec` instead of 32-bit `vector` cuts vector storage by half: **`11.4 MB` today -> `22.8 MB` full (`float32`)** becomes **`5.7 MB` today -> `11.4 MB` full (`halfvec`)** (index size roughly halves alongside it). Kept `Vector(768)` per Day 13 schema.

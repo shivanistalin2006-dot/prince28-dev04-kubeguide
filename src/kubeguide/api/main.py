@@ -13,10 +13,11 @@ from fastapi.responses import RedirectResponse
 
 from kubeguide.api.errors import register_error_handlers
 from kubeguide.api.middleware import register_middleware
-from kubeguide.api.routes import chat, documents, health, ingest
+from kubeguide.api.routes import chat, documents, health, ingest, search
 from kubeguide.config import Settings, get_settings
 from kubeguide.db.llm_calls import record_llm_call
 from kubeguide.db.session import make_engine, make_sessionmaker
+from kubeguide.ingest.embed import build_embedder
 from kubeguide.llm.gateway import build_gateway
 from kubeguide.llm.prompts import load as load_prompt
 from kubeguide.llm.prompts import versions as prompt_versions
@@ -71,6 +72,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await record_llm_call(session, data)
 
         app.state.gateway = build_gateway(settings, recorder=recorder)
+        embedder = build_embedder(settings)
+        app.state.embedder = embedder
         queue = JobQueue(settings.redis_url)
         app.state.queue = queue
 
@@ -138,6 +141,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 with contextlib.suppress(asyncio.CancelledError):
                     await worker_task
             await queue.close()
+            if embedder is not None and hasattr(embedder, "aclose"):
+                await embedder.aclose()
             await engine.dispose()
 
     app = FastAPI(
@@ -156,6 +161,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(documents.router)
     app.include_router(chat.router)
     app.include_router(ingest.router)
+    app.include_router(search.router)
 
     @app.get("/", include_in_schema=False)
     def root() -> RedirectResponse:

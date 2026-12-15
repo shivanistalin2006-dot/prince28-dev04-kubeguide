@@ -136,6 +136,7 @@ def test_embed_corpus_arg_parser() -> None:
             "10",
             "--tpm",
             "50000",
+            "--reindex",
         ]
     )
     assert args.model == "fake"
@@ -143,6 +144,7 @@ def test_embed_corpus_arg_parser() -> None:
     assert args.strategy == "fixed"
     assert args.limit == 10
     assert args.tpm == 50000
+    assert args.reindex is True
 
 
 def _fake_session_factory(doc: MagicMock) -> MagicMock:
@@ -193,6 +195,11 @@ async def test_worker_process_embeds_and_maps_errors(tmp_path: Path) -> None:
             "embed_chunks",
             AsyncMock(return_value={"embedded": 1, "cached": 0, "skipped": 0}),
         ) as mock_embed,
+        patch.object(
+            worker_ingest,
+            "index_embeddings",
+            AsyncMock(return_value=1),
+        ) as mock_index,
     ):
         status, pages = await worker_ingest.process(
             ctx_base,
@@ -202,6 +209,7 @@ async def test_worker_process_embeds_and_maps_errors(tmp_path: Path) -> None:
         assert status == "done"
         assert pages == 1
         mock_embed.assert_awaited_once()
+        mock_index.assert_awaited_once()
 
     with (
         patch.object(worker_ingest, "get_file", AsyncMock(return_value=doc_file)),

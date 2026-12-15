@@ -13,7 +13,9 @@ from kubeguide.config import Settings, get_settings
 from kubeguide.db.ingest_jobs import IngestRepository
 from kubeguide.db.llm_calls import LlmUsageRepository
 from kubeguide.db.repository import DocumentRepository
+from kubeguide.ingest.embed import Embedder, build_embedder
 from kubeguide.llm.gateway import LLMGateway, build_gateway
+from kubeguide.retrieval.retriever import VectorRetriever
 from kubeguide.workers.queue import JobQueue
 
 
@@ -50,6 +52,27 @@ def get_ingest_repo(
 ) -> IngestRepository:
     """Dependency providing an IngestRepository instance."""
     return IngestRepository(session)
+
+
+def get_embedder(request: Request) -> Embedder | None:
+    """Dependency returning the configured API/local embedder (or None without credentials)."""
+    if hasattr(request.app.state, "embedder"):
+        return request.app.state.embedder
+    return build_embedder(get_app_settings(request))
+
+
+def get_retriever(
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_db)],
+    embedder: Annotated[Embedder | None, Depends(get_embedder)],
+) -> VectorRetriever:
+    """Dependency providing the semantic vector retriever for `/v1/search`."""
+    settings = get_app_settings(request)
+    return VectorRetriever(
+        session=session,
+        embedder=embedder,
+        strategy=settings.chunk_strategy,
+    )
 
 
 def get_gateway(request: Request) -> LLMGateway:

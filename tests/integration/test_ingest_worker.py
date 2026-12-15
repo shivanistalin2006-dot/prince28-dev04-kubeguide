@@ -351,7 +351,7 @@ async def test_worker_embeds_chunks_and_caches_vectors(settings: Settings, tmp_p
         "sha256": sha,
         "status": "downloaded",
     }
-    embedder = FakeEmbedder(model="fake-worker-embed", dims=16)
+    embedder = FakeEmbedder(model="fake-worker-embed", dims=settings.embed_dims)
     ctx = {
         "settings": settings,
         "sessionmaker": sessionmaker,
@@ -377,6 +377,12 @@ async def test_worker_embeds_chunks_and_caches_vectors(settings: Settings, tmp_p
                 .where(EmbeddingCache.model == embedder.model)
             )
             assert (cached or 0) >= 1
+            indexed = await session.scalar(
+                select(func.count())
+                .select_from(Chunk)
+                .where(Chunk.document_id.is_not(None), Chunk.embedding.is_not(None))
+            )
+            assert (indexed or 0) >= 1
     finally:
         await ctx["http"].aclose()
         async with sessionmaker() as session:

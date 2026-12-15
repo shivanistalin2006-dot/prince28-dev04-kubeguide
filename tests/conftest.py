@@ -1,3 +1,5 @@
+"""Shared unit-test fixtures and fake collaborators."""
+
 import uuid
 
 import pytest
@@ -10,12 +12,15 @@ from kubeguide.api.deps import (
     get_manifest,
     get_queue,
     get_repo,
+    get_retriever,
     get_usage_repo,
 )
 from kubeguide.api.main import create_app
 from kubeguide.config import Settings
 from kubeguide.llm.gateway import FakeLLM, LLMGateway
+from kubeguide.retrieval.vector import Hit
 from kubeguide.workers.queue import QueueUnavailableError
+from tests.unit.helpers import make_hit
 
 # Tiny fake records: unit tests never touch a real database or your data file.
 SAMPLE = [
@@ -188,6 +193,37 @@ class FakeQueue:
         return None
 
 
+class FakeRetriever:
+    """In-memory semantic retriever for API unit tests."""
+
+    def __init__(self, hits: list[Hit] | None = None):
+        self.hits = list(hits if hits is not None else [make_hit()])
+        self.calls: list[tuple[str, int, dict[str, str]]] = []
+
+    async def search(
+        self,
+        query: str,
+        *,
+        k: int = 5,
+        filters: dict[str, str] | None = None,
+    ) -> list[Hit]:
+        active = dict(filters or {})
+        self.calls.append((query, k, active))
+        matched = [
+            hit
+            for hit in self.hits
+            if all(
+                (
+                    isinstance(hit.metadata.get(key), list)
+                    and val in [str(item) for item in hit.metadata.get(key, [])]
+                )
+                or str(hit.metadata.get(key)) == val
+                for key, val in active.items()
+            )
+        ]
+        return matched[:k]
+
+
 @pytest.fixture
 def fake_llm():
     return FakeLLM(
@@ -266,7 +302,25 @@ def fake_manifest():
 
 
 @pytest.fixture
-def client(settings, db_state, fake_gateway, fake_ingest_repo, fake_queue, fake_manifest):
+def retriever():
+    return FakeRetriever(
+        [
+            make_hit(chunk_id=1, score=0.91, metadata={"doc_kind": "concept", "year": 2025}),
+            make_hit(
+                chunk_id=2,
+                document="Deprecated API Migration Guide",
+                page_no=3,
+                score=0.84,
+                metadata={"doc_kind": "reference", "year": 2024},
+            ),
+        ]
+    )
+
+
+@pytest.fixture
+def client(
+    settings, db_state, fake_gateway, fake_ingest_repo, fake_queue, fake_manifest, retriever
+):
     app = create_app(settings)
     app.dependency_overrides[get_repo] = lambda: FakeRepo(SAMPLE)
     app.dependency_overrides[check_db] = lambda: db_state["up"]
@@ -275,5 +329,6 @@ def client(settings, db_state, fake_gateway, fake_ingest_repo, fake_queue, fake_
     app.dependency_overrides[get_ingest_repo] = lambda: fake_ingest_repo
     app.dependency_overrides[get_queue] = lambda: fake_queue
     app.dependency_overrides[get_manifest] = lambda: fake_manifest
+    app.dependency_overrides[get_retriever] = lambda: retriever
     with TestClient(app) as c:
         yield c

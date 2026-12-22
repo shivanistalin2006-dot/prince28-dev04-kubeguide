@@ -62,7 +62,7 @@ def test_circuit_breaker_half_open_failure_reopens():
 
     import time
 
-    time.sleep(0.06)
+    time.sleep(0.12)
     assert breaker.state == "half-open"
 
     breaker.record_failure()

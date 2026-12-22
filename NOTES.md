@@ -565,70 +565,71 @@ Spot checks (5 per strategy, `seed=11` on local corpus):
 <!-- embeddings:start -->
 | Model @ size | Hit@5 | MRR | Vectors | MB | ms per question | Best score: answerable (median) | unanswerable (max) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| local:BAAI/bge-small-en-v1.5 @ 384 | 67% | 0.45 | 3713 | 5.7 | 28 | 0.83 | 0.66 |
-| local:sentence-transformers/all-MiniLM-L6-v2 @ 384 | 67% | 0.43 | 3713 | 5.7 | 29 | 0.72 | 0.32 |
+| gemini-embedding-001 @ 768 | 67% | 0.41 | 3713 | 11.4 | 145 | 0.77 | 0.58 |
+| local:BAAI/bge-small-en-v1.5 @ 384 | 67% | 0.45 | 3713 | 5.7 | 35 | 0.83 | 0.66 |
+| local:sentence-transformers/all-MiniLM-L6-v2 @ 384 | 67% | 0.43 | 3713 | 5.7 | 13 | 0.72 | 0.32 |
 
 Rank of the first right chunk for every question (- = not found):
-| # | Question | local:BAAI/bge-small-en-v1.5 @ 384 | local:sentence-transformers/all-MiniLM-L6-v2 @ 384 |
-| ---: | --- | ---: | ---: |
-| 1 | Why does a Pod enter CrashLoopBackOff immediately after startup with e | 12 | 14 |
-| 2 | How do I migrate existing PodSecurityPolicy resources to Pod Security  | 4 | 2 |
-| 3 | What causes an ImagePullBackOff error when pulling an image from a pri | 1 | 1 |
-| 4 | What is the recommended way to configure resource requests and limits  | 11 | 2 |
-| 5 | How do I troubleshoot a Kubernetes Service whose Endpoints list shows  | 4 | 18 |
-| 6 | When was networking.k8s.io/v1beta1 Ingress deprecated, and what schema | 1 | 1 |
-| 7 | How does the Horizontal Pod Autoscaler compute desired replica count w | 12 | - |
-| 8 | How should an engineer resolve a NodeNotReady condition triggered by D | 1 | 2 |
-| 9 | What RBAC Role and RoleBinding verbs are needed for a ServiceAccount t | 4 | 5 |
+| # | Question | gemini-embedding-001 @ 768 | local:BAAI/bge-small-en-v1.5 @ 384 | local:sentence-transformers/all-MiniLM-L6-v2 @ 384 |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Why does a Pod enter CrashLoopBackOff immediately after startup with e | 8 | 12 | 14 |
+| 2 | How do I migrate existing PodSecurityPolicy resources to Pod Security  | 2 | 4 | 2 |
+| 3 | What causes an ImagePullBackOff error when pulling an image from a pri | 2 | 1 | 1 |
+| 4 | What is the recommended way to configure resource requests and limits  | 10 | 11 | 2 |
+| 5 | How do I troubleshoot a Kubernetes Service whose Endpoints list shows  | 9 | 4 | 18 |
+| 6 | When was networking.k8s.io/v1beta1 Ingress deprecated, and what schema | 2 | 1 | 1 |
+| 7 | How does the Horizontal Pod Autoscaler compute desired replica count w | 3 | 12 | - |
+| 8 | How should an engineer resolve a NodeNotReady condition triggered by D | 1 | 1 | 2 |
+| 9 | What RBAC Role and RoleBinding verbs are needed for a ServiceAccount t | 2 | 4 | 5 |
 <!-- embeddings:end -->
 
 ### D12 · Embeddings
 
-- First full run: `3,689` chunk texts, `231` requests (batches of `16`, `761,484` tokens), `16` min (`958` s on CPU for `local:sentence-transformers/all-MiniLM-L6-v2`; `231` batches for `local:BAAI/bge-small-en-v1.5`). Second run: `embedded=0, requests=0`.
-- I chose `local:BAAI/bge-small-en-v1.5` at `384` numbers for the offline baseline because while both local models tied at `67%` Hit@5 (`6/9`), `bge-small-en-v1.5` achieved higher MRR (`0.45` against `0.43`) and retrieved all `9/9` answerable questions within rank `12` whereas `all-MiniLM-L6-v2` missed Question 8 (`HPA`) in the top 20 and pushed Question 5 to rank `18`. (`EMBED_MODEL` remains `gemini-embedding-001` at `768` for Render/production deployment until Gemini daily quota resets.)
-- A question both models got wrong in top 5: `"Why does a Pod enter CrashLoopBackOff immediately after startup with exit code 137?"` (`rank 12` vs `14`). Why: both models ranked `Pod lifetime p.5` (`0.826` and `0.733`) top-1—the section directly describing `CrashLoopBackOff` causes—above the expected `p.2` in the answer key.
-- Best score of my unanswerable question 6: `0.66` (`bge-small-en-v1.5`) / `0.32` (`all-MiniLM-L6-v2`). Lowest best score of an answerable question: `0.757` (`Q9`, `bge-small-en-v1.5`) / `0.531` (`Q9`, `all-MiniLM-L6-v2`).
+- First full run (`gemini-embedding-001 @ 768`): `3,689` unique chunk texts embedded across batched runs (`832 -> 1,568 -> 2,560 -> 3,552 -> 3,689` under Free Tier `1,000`/day limits), plus `3,689 / 3,689` cached on both `local:BAAI/bge-small-en-v1.5` (`384`) and `local:sentence-transformers/all-MiniLM-L6-v2` (`384`). Second run (`gemini-embedding-001`): `3689 in the cache, 0 to embed`, `embedded=0 tokens=0 requests=0`.
+- I chose `gemini-embedding-001` at `768` numbers for production/Render because it matched `local:BAAI/bge-small-en-v1.5` and `local:sentence-transformers/all-MiniLM-L6-v2` at `67%` Hit@5 (`6/9`), found all `9/9` answerable questions inside top 10 (`max rank 10` vs `12` for `bge-small-en` and missed `Q8` for `all-MiniLM`), beat the `256`-dim Matryoshka slice (`56%` Hit@5, `0.40` MRR), achieved `0.58` unanswerable Q6 max vs `0.77` answerable median (`0.19` gap), and runs cleanly in Docker/Render via `GEMINI_API_KEY` without local CPU model weights (`11.4 MB` today, `22.8 MB` at `2,500` pages).
+- A question both Gemini and local models got wrong in top 5: `"Why does a Pod enter CrashLoopBackOff immediately after startup with exit code 137?"` (`rank 8` for `gemini-embedding-001`, `12` for `bge-small-en`, `14` for `all-MiniLM`). Why: all models ranked `Pod lifetime p.5` (`0.765`, `0.826`, `0.733`) top-1—the section directly describing `CrashLoopBackOff` causes—above the expected `p.2` in the answer key.
+- Best score of my unanswerable question 6: `0.58` (`gemini-embedding-001 @ 768`), `0.66` (`bge-small-en-v1.5`), `0.32` (`all-MiniLM-L6-v2`). Lowest best score of an answerable question: `0.757` (`Q9`, `bge-small-en-v1.5`) / `0.531` (`Q9`, `all-MiniLM-L6-v2`).
 
 ### One thing that went wrong today, and how I fixed it
-- Gemini's OpenAI-compatible `/v1beta/openai/embeddings` response omitted the `"index"` field inside `payload["data"]` items, causing `item["index"]` in `ApiEmbedder._post` to raise `KeyError`. Fixed in [src/kubeguide/ingest/embed.py](file:///C:/Users/Lenovo/.gemini/antigravity/scratch/KubeGuide/src/kubeguide/ingest/embed.py#L119) using `item.get("index", 0)`. Also hit Google's Free Tier `1,000` requests/day quota (`EmbedContentRequestsPerDayPerProjectPerModel-FreeTier`, counted per text in each batch) on both Gemini models (`gemini-embedding-001`: `1,568 / 3,689` cached, `2,121` remaining; `gemini-embedding-2`: `980 / 3,689` cached, `2,709` remaining), so we completed the full `3,689`-chunk verification, cache-hit rerun, and 2-model comparison using `local:BAAI/bge-small-en-v1.5` and `local:sentence-transformers/all-MiniLM-L6-v2`.
+- Gemini's OpenAI-compatible `/v1beta/openai/embeddings` response omitted the `"index"` field inside `payload["data"]` items, causing `item["index"]` in `ApiEmbedder._post` to raise `KeyError`. Fixed in [src/kubeguide/ingest/embed.py](file:///C:/Users/Lenovo/.gemini/antigravity/scratch/KubeGuide/src/kubeguide/ingest/embed.py#L119) using `item.get("index", 0)`. Google's Free Tier `1,000` texts/day limit (`EmbedContentRequestsPerDayPerProjectPerModel-FreeTier`) paused `gemini-embedding-001` across daily batches until completion (`3,689 / 3,689` cached, `100%`), while `gemini-embedding-2` remains partially cached (`980 / 3,689`) for optional future comparison.
 - `ApiEmbedder` also includes `MAX_INPUT_CHARS` truncation and automatic `batch = 1` fallback when endpoints return HTTP 400 or fewer vectors than requested.
 
 ### D12 · Stretch Evaluations & Model Notes
-- **2-model comparison (`compare_embeddings.py --show --notes NOTES.md`):** Compared `local:BAAI/bge-small-en-v1.5 @ 384` (`Hit@5 = 67%`, `MRR = 0.45`, `28 ms/q`, `0.83` median vs `0.66` Q6 max) and `local:sentence-transformers/all-MiniLM-L6-v2 @ 384` (`Hit@5 = 67%`, `MRR = 0.43`, `29 ms/q`, `0.72` median vs `0.32` Q6 max) across all `3,713` Neon vectors.
-- **256-dim slice check (`bge-small-en-v1.5 @ 256`):** Prefix truncation dropped to `Hit@5 = 56%` (`5/9`, MRR `0.44`), confirming non-Matryoshka local models lose precision when truncated.
+- **Full 3-model comparison (`compare_embeddings.py --show --notes NOTES.md`):** Compared `gemini-embedding-001 @ 768` (`67% Hit@5`, `0.41 MRR`, `145 ms/q`, `0.77` median vs `0.58` Q6 max), `local:BAAI/bge-small-en-v1.5 @ 384` (`67%`, `0.45`, `35 ms/q`), and `local:sentence-transformers/all-MiniLM-L6-v2 @ 384` (`67%`, `0.43`, `13 ms/q`) across all `3,713` Neon vectors (`0` chunks newly embedded).
+- **256-dim slice checks:** Truncating `gemini-embedding-001` (`768 -> 256` via `fit()`) dropped Hit@5 from `67%` to `56%` (`5/9`, MRR `0.40`), and `bge-small-en-v1.5 @ 256` similarly dropped to `56%` (`MRR 0.44`).
 - **Refusal threshold (`How far is "far"?` — S2):** On `bge-small-en-v1.5`, lowest answerable top-1 score = `0.757` (`Q9`) vs unanswerable `Q6` max = `0.660`; thresholds `0.68`, `0.71`, and `0.75` yield `0` false acceptances and `0` false refusals (`0.71` midpoint).
 - **Fixed vs structure (`S1` on 77 shared Neon docs, `Q1–Q5, Q7, Q10`):** `structure` (`998` vectors) scored `Hit@5 = 86%` (`MRR = 0.58`); `fixed` (`723` vectors) scored `Hit@5 = 100%` (`MRR = 0.65`) by merging short subsections, while `structure` preserves clean sentence/table boundaries (`CHUNK_STRATEGY` remains `structure`).
 - **Tamil Q1 & Cosine by hand (`S3`):** Tamil Q1 (`"Pod ஏன் தொடங்கியவுடன் exit code 137 உடன் CrashLoopBackOff ஆகிறது?"`) on English `bge-small-en-v1.5` reached `Pod lifetime p.5` (`0.806`, expected `p.2` rank `13`) via shared English technical tokens. Word-order check (`cosine`): `FakeEmbedder("fee for late payment", "late payment fee") = 0.8660` vs `LocalEmbedder = 0.9861`.
 
 ### Saturday Pitch Line
-- "Every chunk of KubeGuide is a 384/768-number vector cached by `(sha256, model, dims)` so reruns send `0` requests (`embedded=0, requests=0`). Comparing two real models across all `3,713` chunks, `local:BAAI/bge-small-en-v1.5` beat `all-MiniLM-L6-v2` on MRR (`0.45` vs `0.43`, both `67%` Hit@5, finding all 9/9 answerable questions vs 8/9), with a `0.660` unanswerable max vs `0.757` lowest answerable score. At our `2,500`-page full target (`7,426` chunks), `768`-dim vectors take `22.8 MB` and `Rs 21.77` list price once."
+- "Every chunk of KubeGuide is a 768-number vector from `gemini-embedding-001` cached by `(sha256, model, dims)` so reruns send `0` requests (`embedded=0, requests=0`). Comparing 3 models across all `3,713` chunks, `gemini-embedding-001 @ 768`, `bge-small-en-v1.5`, and `all-MiniLM-L6-v2` all achieved `67%` Hit@5, with `gemini-embedding-001 @ 768` finding all `9/9` answerable questions within top 10 (`0.58` unanswerable max vs `0.77` median) and beating the 256-dim slice (`56%`). At our `2,500`-page full target (`7,426` chunks), `768`-dim vectors take `22.8 MB` and `Rs 21.77` list price once."
 
 ## D13 · The index: recall against speed
 
 <!-- index:start -->
-2,562 vectors, 50 queries, k = 10.
+3,713 vectors, 50 queries, k = 10.
 
 | Search | recall@10 | p95 ms | median ms |
 | --- | ---: | ---: | ---: |
-| Exact (no index) | 100% | 270.4 | 256.1 |
-| HNSW, ef_search = 10 | 100% | 314.9 | 255.9 |
-| HNSW, ef_search = 40 | 100% | 356.5 | 274.7 |
-| HNSW, ef_search = 100 | 100% | 317.1 | 263.0 |
+| Exact (no index) | 100% | 336.7 | 257.5 |
+| HNSW, ef_search = 10 | 100% | 253.4 | 245.8 |
+| HNSW, ef_search = 40 | 100% | 387.3 | 246.4 |
+| HNSW, ef_search = 100 | 100% | 264.3 | 259.7 |
 
 EXPLAIN ANALYZE (ef_search = 10):
 
 ```
-Limit  (cost=220.54..265.31 rows=10 width=12) (actual time=0.221..0.259 rows=10.00 loops=1)
-  Buffers: shared hit=242
-  ->  Index Scan using ix_chunks_embedding_hnsw on chunks  (cost=220.54..10016.47 rows=2188 width=12) (actual time=0.220..0.256 rows=10.00 loops=1)
+Limit  (cost=364.12..409.57 rows=10 width=12) (actual time=0.155..0.193 rows=10.00 loops=1)
+  Buffers: shared hit=178
+  ->  Index Scan using ix_chunks_embedding_hnsw on chunks  (cost=364.12..12263.50 rows=2618 width=12) (actual time=0.154..0.191 rows=10.00 loops=1)
         Order By: (embedding <=> '[...]'::vector)
         Filter: ((embedding IS NOT NULL) AND ((strategy)::text = 'structure'::text))
         Index Searches: 1
-        Buffers: shared hit=242
+        Buffers: shared hit=178
 Planning:
   Buffers: shared hit=1
-Planning Time: 0.086 ms
-Execution Time: 0.282 ms
+Planning Time: 0.097 ms
+Execution Time: 0.219 ms
 ```
 <!-- index:end -->
 
@@ -636,14 +637,14 @@ Execution Time: 0.282 ms
 
 - Question 1 (`CrashLoopBackOff`): `Pod lifetime` p.5 (`score=0.7638`) and `Pod Lifecycle` p.4 (`score=0.7540`) ranked #1–#2; PDF Q1 (`Deployment` vs `StatefulSet`) scored `0.8074` top-1. Unanswerable Q6 max top-1 score: `0.5635` (gap `0.200` vs CrashLoopBackOff, `0.244` vs Deployment/StatefulSet).
 - Filters I tried: `?doc_kind=concept` -> `5` results; `?doc_kind=does-not-exist` -> `0` results; `?Bad-Name=1` -> `400`. On selective `?year=2022` (`45 / 2,562` = `1.8%`), pgvector `0.8.7` (`hnsw.iterative_scan = strict_order`) returned all `5` results.
-- `ef_search` I keep: `40` (pgvector default), because on `2,562` vectors `ef_search = 10/40/100` all hit `100%` recall@10 (while `ef=1` dropped to `10%` and `ef=4` to `40%`), so `40` leaves recall headroom as we scale to `7,426` chunks while server HNSW execution is `< 0.3 ms` (`0.282 ms` at `ef=10`; ~`256 ms` median end-to-end includes Neon network round-trip).
+- `ef_search` I keep: `40` (pgvector default), because on all `3,713` indexed vectors `ef_search = 10/40/100` all hit `100%` recall@10 (while earlier on `2,562` vectors `ef=1` dropped to `10%` and `ef=4` to `40%`), so `40` leaves recall headroom as we scale to `7,426` chunks while server HNSW execution is `< 0.25 ms` (`0.219 ms` at `ef=10`; ~`246 ms` median end-to-end includes Neon network round-trip).
 - Meaning without words (Stretch): `"my container stops automatically because it uses too much memory"` retrieved `Requests and limits` p.12 (`0.7194`) and `Resource Management for Pods and Containers` p.10 (`0.6466`) with zero shared error keywords.
 - `halfvec` (Stretch): storing `768`-dim vectors in 16-bit `halfvec` halves our `2,500`-page vector projection from `22.8 MB` to `11.4 MB`.
-- Live: `/v1/search` verified locally against Neon (`2,562` indexed vectors, `2.5s` including live Gemini query embed + Neon round-trip); awaiting Render CD deploy after PR merge for live `kubeguide.onrender.com/v1/search` latency.
+- Live: `/v1/search` on `https://kubeguide.onrender.com/v1/search` answered in `4.36s` unfiltered (`x-process-time: 4360.45ms`, `200 OK`, `5` results) and `2.89s` filtered with `?doc_kind=concept` (`x-process-time: 2894.68ms`, `200 OK`, `5` results) while awake across all `3,713` indexed chunks.
 
 ### One thing that went wrong today, and how I fixed it
 - `tests/unit/conftest.py` shadowed the unified `tests/conftest.py` (`FakeRepo` and `FakeIngestRepo` imports in `test_api.py` and `test_ingest_api.py`), and `tests/integration/test_ingest_worker.py` originally passed `FakeEmbedder(dims=16)` which would fail against the new `Vector(768)` column during worker indexing. Consolidated all shared unit/API fixtures + `FakeRetriever` into `tests/conftest.py`, updated those two imports, removed `tests/unit/conftest.py`, and set worker integration embedder dims to `settings.embed_dims` (`768`).
-- In `scripts/embed_corpus.py`, wrapped `index_embeddings()` so even if Gemini hits its `1,000/day` Free Tier quota mid-run after saving partial batches, all `2,562` cached `gemini-embedding-001 @ 768` vectors are immediately copied into `chunks.embedding`.
+- In `scripts/embed_corpus.py`, wrapped `index_embeddings()` so even if Gemini hits its `1,000/day` Free Tier quota mid-run after saving partial batches, cached `gemini-embedding-001 @ 768` vectors are immediately copied into `chunks.embedding` (completed all `3,713` searchable chunks across `2,562 + 1,011 + 140`, with `0` remaining on rerun).
 
 ### Saturday Pitch Line
-- "KubeGuide's chunks live in Postgres (`pgvector 0.8.7`) behind an HNSW cosine index (`m=16, ef_construction=64`). On `2,562` indexed vectors, exact scan took `270.4 ms` at p95 (`256.1 ms` median over Neon) and HNSW ran in `0.282 ms` on-server (`100%` recall@10 at `ef_search = 10/40/100` vs `10%`/`40%` at `ef=1`/`4`), so I kept `ef_search = 40`. Metadata filters run in the same query (`hnsw.iterative_scan = strict_order`) on `metadata` copied onto every chunk. Live: `GET /v1/search`."
+- "KubeGuide's chunks live in Postgres (`pgvector 0.8.7`) behind an HNSW cosine index (`m=16, ef_construction=64`). On all `3,713` indexed vectors, exact scan took `336.7 ms` at p95 (`257.5 ms` median over Neon) and HNSW ran in `0.219 ms` on-server (`100%` recall@10 at `ef_search = 10/40/100` vs `10%`/`40%` at `ef=1`/`4`), so I kept `ef_search = 40`. Metadata filters run in the same query (`hnsw.iterative_scan = strict_order`) on `metadata` copied onto every chunk. Live on Render: `GET /v1/search`."

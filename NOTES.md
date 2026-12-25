@@ -648,3 +648,46 @@ Execution Time: 0.219 ms
 
 ### Saturday Pitch Line
 - "KubeGuide's chunks live in Postgres (`pgvector 0.8.7`) behind an HNSW cosine index (`m=16, ef_construction=64`). On all `3,713` indexed vectors, exact scan took `336.7 ms` at p95 (`257.5 ms` median over Neon) and HNSW ran in `0.219 ms` on-server (`100%` recall@10 at `ef_search = 10/40/100` vs `10%`/`40%` at `ef=1`/`4`), so I kept `ef_search = 40`. Metadata filters run in the same query (`hnsw.iterative_scan = strict_order`) on `metadata` copied onto every chunk. Live on Render: `GET /v1/search`."
+
+### D13 – Advanced Retrieval Engineering
+
+- Detailed methodology, sanitized query plans, per-question semantic rows, and half-precision trade-offs are documented in `docs/D13_STRETCH_RESULTS.md` and reproduced via `eval/index_bench.py` and `eval/stretch_bench.py`.
+- **HNSW `ef_search` experiment (`3,713` indexed vectors, `50` queries, `k = 10`, `--seed 13`):**
+
+| Search | recall@10 | p95 ms | median ms |
+| --- | ---: | ---: | ---: |
+| Exact (no index) | 100% | 302.0 | 268.0 |
+| HNSW, ef_search = 1 | 10% | 284.6 | 266.5 |
+| HNSW, ef_search = 10 | 100% | 299.7 | 258.7 |
+| HNSW, ef_search = 40 | 100% | 279.2 | 258.4 |
+| HNSW, ef_search = 100 | 100% | 307.8 | 262.2 |
+| HNSW, ef_search = 400 | 100% | 291.0 | 265.0 |
+
+  - `EXPLAIN ANALYZE` proves Postgres uses `Index Scan using ix_chunks_embedding_hnsw` on all `3,713` rows (`402` shared buffers, `114.338 ms` cold buffer read / `0.219 ms` warm cache vs `12,336` buffers and `916.831 ms` for `enable_indexscan = off` `Seq Scan`). With very small tables (a few dozen/hundred rows in early ingestion or test DBs), Postgres still picks a sequential scan because reading the small heap directly beats HNSW graph traversal overhead.
+- **Filter performance and recall (`10` queries, `k = 10`, `ef_search = 40`, `--seed 13`, real Neon metadata):**
+
+| Filter | Docs (%) | Chunks (%) | Exact p95/med ms | HNSW `off` recall@k (min ret, short) | HNSW `strict_order` recall@k (min ret, short) | `strict_order` p95/med ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ~1% (error_codes=oomkilled) | 1/283 (0.4%) | 39/3713 (1.1%) | 615.7 / 301.8 | 100.0% (min=10/10, short=0) | 100.0% (min=10/10, short=0) | 366.0 / 306.9 |
+| ~5% (topics=security) | 14/283 (4.9%) | 200/3713 (5.4%) | 358.8 / 306.0 | 100.0% (min=10/10, short=0) | 100.0% (min=10/10, short=0) | 407.0 / 306.2 |
+| ~10% (object_kinds=node) | 28/283 (9.9%) | 307/3713 (8.3%) | 2356.2 / 308.0 | 100.0% (min=10/10, short=0) | 100.0% (min=10/10, short=0) | 315.9 / 305.7 |
+| ~30% (object_kinds=pod) | 85/283 (30.0%) | 1204/3713 (32.4%) | 322.5 / 306.7 | 73.0% (min=0/10, short=5) | 100.0% (min=10/10, short=0) | 502.7 / 310.2 |
+| ~40% (doc_kind=concept) | 117/283 (41.3%) | 1500/3713 (40.4%) | 314.2 / 301.5 | 78.0% (min=1/10, short=4) | 100.0% (min=10/10, short=0) | 345.0 / 305.9 |
+
+  - At `<= 10%` selectivity (`~1%`, `~5%`, `~10%`), Postgres's planner chose `Bitmap Index Scan` on `ix_chunks_metadata_gin` + `top-N heapsort`, avoiding HNSW post-filter starvation altogether (`0.292–1.463 ms` on-server). At `~30%` and `~40%`, Postgres switched to `Index Scan using ix_chunks_embedding_hnsw`: with `hnsw.iterative_scan = off`, HNSW truncated `5/10` and `4/10` queries below `k=10` (`min=0/10` and `1/10`, `73.0%` and `78.0%` recall); `SET LOCAL hnsw.iterative_scan = strict_order` restored **`100.0%` recall@10 (`min=10/10`)** at `+0.23–0.28 ms` on-server. Note: `doc_kind=concept` (`41.3%` docs / `40.4%` chunks) is the highest intermediate single-key equality tier present in Neon because LLM metadata enrichment covers `1,500/3,713` indexed chunks.
+- **Semantic search without keyword overlap (`eval/semantic_no_keyword.jsonl`, 10 scenarios, 0 Gemini calls):**
+  - Evaluated offline against Neon's `3,713` cached non-parent chunk rows using local `embedding_cache` vectors + CPU query embedding:
+    - `local:BAAI/bge-small-en-v1.5 @ 384`: **Hit@5 = 60.0% (6/10)**, **MRR = 0.449**, `32.3 ms/query` (hit Q2, Q3, Q4, Q5, Q8, Q9; missed Q1 rank 8, Q7 rank 6, Q6 `-`, Q10 `-`).
+    - `local:sentence-transformers/all-MiniLM-L6-v2 @ 384`: **Hit@5 = 50.0% (5/10)**, **MRR = 0.384**, `12.0 ms/query` (hit Q1, Q3, Q4, Q5, Q8; missed Q2 `-`, Q6 `-`, Q7 rank 7, Q9 `-`, Q10 `-`).
+- **Halfvec memory comparison (`vector(768)` float32 vs `halfvec(768)` float16):**
+
+| Scale | Chunks | `vector(768)` float32 | `halfvec(768)` float16 | Saved (MB) | Saved (%) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Current Neon corpus | 3,713 | 11.41 MB | 5.70 MB | 5.70 MB | 50.0% |
+| Target (2,500 pages) | 7,426 | 22.81 MB | 11.41 MB | 11.41 MB | 50.0% |
+| Target (500 files) | 6,560 | 20.15 MB | 10.08 MB | 10.08 MB | 50.0% |
+
+  - Neon measured relation footprint today: `chunks` table `9.81 MB`, `ix_chunks_embedding_hnsw` `15.12 MB`, total `chunks` relation (including TOAST/indexes) `43.16 MB`. Moving to `halfvec(768)` cuts payload size from `3,072 B` to `1,536 B` per vector (`50.0%`) and roughly halves HNSW index RAM.
+- **Best measured configuration & limitations:**
+  - Best configuration: keep `ef_search = 40` + `hnsw.iterative_scan = strict_order` (100% measured recall@10 across full and filtered HNSW scans at lowest median TLS latency `258.4 ms`, with minimal server-side overhead) and keep `vector(768)` float32 while current index (`15.12 MB`) fits comfortably inside Neon Free Tier (`512 MB`), reserving `halfvec(768)` for large scale-up.
+  - Limitations & future improvements: partial LLM metadata coverage (`1,500/3,713` chunks), Neon WAN RTT (~`255–310 ms`) dominating sub-ms index differences over client connections, Stretch 3 run against cached local 384-d vectors under no-Gemini-API test constraint (Gemini live eval deferred to separate approval), and dense semantic drift on metaphor-only queries (`Q6` `"software vault"`, `Q10` `"widen the pool"`) motivating hybrid BM25 + dense fusion (`D15/Week 4`).

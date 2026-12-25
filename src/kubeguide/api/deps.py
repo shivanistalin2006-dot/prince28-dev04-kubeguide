@@ -121,6 +121,8 @@ def get_answerer(
         k=settings.ask_k,
         min_score=settings.ask_min_score,
         router=router,
+        expand_parents=settings.ask_parent_context,
+        max_context_tokens=settings.ask_max_context_tokens,
     )
     return Answerer(gateway=gateway, retriever=retriever, config=config)
 

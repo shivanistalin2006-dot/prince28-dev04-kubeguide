@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kubeguide.ingest.embed import Embedder
-from kubeguide.retrieval.vector import Hit, vector_search
+from kubeguide.retrieval.vector import Hit, fetch_parent_texts, vector_search
 
 
 class RetrieverUnavailableError(RuntimeError):
@@ -60,3 +61,7 @@ class VectorRetriever:
             filters=filters,
             ef_search=self._ef_search,
         )
+
+    async def parent_texts(self, parent_ids: Sequence[int]) -> dict[int, str]:
+        """Batch-fetch stored parent texts referenced by retrieved child hits."""
+        return await fetch_parent_texts(self._session, parent_ids)

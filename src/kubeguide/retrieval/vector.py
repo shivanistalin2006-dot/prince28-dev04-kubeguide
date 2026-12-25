@@ -7,6 +7,7 @@ Filters follow the same rules as `/v1/documents` (`_value_candidates` from Day 9
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -96,6 +97,16 @@ async def pgvector_version(session: AsyncSession) -> tuple[int, ...]:
         parts = [int(p) for p in str(found or "0").split(".") if p.isdigit()]
         _VERSION["v"] = tuple(parts) if parts else (0,)
     return _VERSION["v"]
+
+
+async def fetch_parent_texts(session: AsyncSession, parent_ids: Sequence[int]) -> dict[int, str]:
+    """Batch-fetch non-empty parent chunk texts in one SQL query for child `parent_id`s."""
+    unique_ids = list(dict.fromkeys(int(pid) for pid in parent_ids if pid is not None))
+    if not unique_ids:
+        return {}
+    stmt = select(Chunk.id, Chunk.text).where(Chunk.id.in_(unique_ids), Chunk.kind == "parent")
+    rows = await session.execute(stmt)
+    return {int(row_id): str(body) for row_id, body in rows if body and body.strip()}
 
 
 async def index_embeddings(

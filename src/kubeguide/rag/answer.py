@@ -9,16 +9,21 @@ question -> router (docs / personal / off_topic)
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
+from kubeguide.ingest.chunk import CHARS, PARENT_TOKENS
+from kubeguide.ingest.chunk import tokens as estimate_tokens
 from kubeguide.llm.classify import classify
 from kubeguide.llm.gateway import LLMGateway, ProviderResult, StreamChunk, cost_inr
 from kubeguide.rag.grounding import REFUSAL, Report, check
 from kubeguide.retrieval.retriever import Retriever
 from kubeguide.retrieval.vector import Hit
+
+_UNTRUSTED_TAGS = re.compile(r"(</?(?:sources?|question)\b[^>]*>)", re.IGNORECASE)
 
 REASONS: dict[str, str] = {
     "personal": "This needs live or personal information, which no document contains.",
@@ -38,6 +43,9 @@ class AskConfig:
     k: int = 5
     min_score: float = 0.65  # below this similarity, no chunk is about the question
     router: tuple[str, str] | None = None  # (prompt text, version) of the classifier
+    expand_parents: bool = True
+    max_context_tokens: int = 2400
+    max_source_chars: int = PARENT_TOKENS * CHARS
 
 
 @dataclass
@@ -53,6 +61,8 @@ class Answer:
     route: str = "docs"
     grounding: dict[str, Any] = field(default_factory=dict)
     llm: dict[str, Any] = field(default_factory=dict)  # provider, tokens, cost_inr
+    parents_expanded: int = 0
+    context_tokens: int = 0
 
     def public(self) -> dict[str, Any]:
         """Serialize public API payload matching D14 `POST /v1/ask` schema."""
@@ -68,22 +78,94 @@ class Answer:
         }
 
 
+def _sanitize_untrusted(text: str) -> str:
+    """Neutralize prompt delimiter tags inside untrusted document text or user questions."""
+    return _UNTRUSTED_TAGS.sub(
+        lambda m: m.group(1).replace("<", "&lt;").replace(">", "&gt;"),
+        text,
+    )
+
+
+def _sanitize_attr(value: str) -> str:
+    """Escape XML attribute delimiter characters in source headers."""
+    return (
+        value.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+    )
+
+
+def expand_parent_context(
+    hits: list[Hit],
+    parent_texts: dict[int, str],
+    *,
+    max_context_tokens: int = 2400,
+    max_source_chars: int = PARENT_TOKENS * CHARS,
+) -> tuple[list[Hit], int, int]:
+    """Expand child hits with unique parent section context within token limits."""
+    if not hits:
+        return [], 0, 0
+    clipped_children = [hit.text[:max_source_chars] for hit in hits]
+    used_tokens = sum(estimate_tokens(body) for body in clipped_children)
+    seen_parents: set[int] = set()
+    expanded_hits: list[Hit] = []
+    expanded_count = 0
+
+    for hit, child_body in zip(hits, clipped_children, strict=True):
+        parent_id = hit.parent_id
+        raw_parent = parent_texts.get(parent_id) if parent_id is not None else None
+        if (
+            parent_id is None
+            or parent_id in seen_parents
+            or not raw_parent
+            or not raw_parent.strip()
+        ):
+            expanded_hits.append(hit)
+            continue
+
+        candidate = raw_parent.strip()[:max_source_chars]
+        if len(candidate) <= len(child_body.strip()):
+            expanded_hits.append(hit)
+            continue
+
+        extra_tokens = max(0, estimate_tokens(candidate) - estimate_tokens(child_body))
+        if used_tokens + extra_tokens > max_context_tokens:
+            expanded_hits.append(hit)
+            continue
+
+        seen_parents.add(parent_id)
+        used_tokens += extra_tokens
+        expanded_count += 1
+        expanded_hits.append(replace(hit, text=candidate))
+
+    return expanded_hits, expanded_count, used_tokens
+
+
 def number_sources(hits: list[Hit], chars: int = 2400) -> str:
     """Format retrieved chunks as numbered `<source id="n" ...>` XML-like blocks."""
     blocks = []
     for number, hit in enumerate(hits, start=1):
-        section = " > ".join(hit.headings)
+        section = _sanitize_attr(" > ".join(hit.headings))
+        doc_name = _sanitize_attr(hit.document)
         head = (
-            f'<source id="{number}" document="{hit.document}" '
-            f'page="{hit.page_no}" section="{section}">'
+            f'<source id="{number}" document="{doc_name}" page="{hit.page_no}" section="{section}">'
         )
-        blocks.append(f"{head}\n{hit.text[:chars]}\n</source>")
+        body = _sanitize_untrusted(hit.text[:chars])
+        blocks.append(f"{head}\n{body}\n</source>")
     return "\n".join(blocks)
 
 
-def build_messages(prompt: str, question: str, hits: list[Hit]) -> list[dict[str, str]]:
+def build_messages(
+    prompt: str,
+    question: str,
+    hits: list[Hit],
+    *,
+    source_chars: int = PARENT_TOKENS * CHARS,
+) -> list[dict[str, str]]:
     """Build system + user messages treating numbered sources and question as data."""
-    user = f"<sources>\n{number_sources(hits)}\n</sources>\n\n<question>\n{question}\n</question>"
+    safe_question = _sanitize_untrusted(question)
+    user = (
+        f"<sources>\n{number_sources(hits, chars=source_chars)}\n</sources>\n\n"
+        f"<question>\n{safe_question}\n</question>"
+    )
     return [{"role": "system", "content": prompt}, {"role": "user", "content": user}]
 
 
@@ -140,12 +222,28 @@ class Answerer:
         label, _ = await classify(self.gateway, prompt, version, question)
         return label if label in REASONS else "docs"
 
-    async def prepare(
+    async def _expand_hits(self, hits: list[Hit]) -> tuple[list[Hit], int, int]:
+        """Fetch needed parent chunk texts once and expand hits respecting token budget."""
+        parent_ids = list(
+            dict.fromkeys(int(hit.parent_id) for hit in hits if hit.parent_id is not None)
+        )
+        parent_map: dict[int, str] = {}
+        if self.config.expand_parents and parent_ids:
+            fetcher = getattr(self.retriever, "parent_texts", None)
+            if callable(fetcher):
+                parent_map = await fetcher(parent_ids)
+        return expand_parent_context(
+            hits,
+            parent_map,
+            max_context_tokens=self.config.max_context_tokens,
+            max_source_chars=self.config.max_source_chars,
+        )
+
+    async def _prepare_context(
         self,
         question: str,
         filters: dict[str, str] | None = None,
-    ) -> Answer | tuple[list[Hit], list[dict[str, str]]]:
-        """Run pre-generation refusal gates (router + retrieval threshold) and build messages."""
+    ) -> Answer | tuple[list[Hit], list[Hit], list[dict[str, str]], int, int]:
         route = await self.route(question)
         if route != "docs":
             return Answer(
@@ -161,7 +259,27 @@ class Answerer:
                 reason="no_match",
                 hits=hits,
             )
-        return hits, build_messages(self.config.prompt, question, hits)
+
+        context_hits, expanded_count, ctx_tokens = await self._expand_hits(hits)
+        messages = build_messages(
+            self.config.prompt,
+            question,
+            context_hits,
+            source_chars=self.config.max_source_chars,
+        )
+        return hits, context_hits, messages, expanded_count, ctx_tokens
+
+    async def prepare(
+        self,
+        question: str,
+        filters: dict[str, str] | None = None,
+    ) -> Answer | tuple[list[Hit], list[dict[str, str]]]:
+        """Run pre-generation refusal gates (router + retrieval threshold) and build messages."""
+        ready = await self._prepare_context(question, filters)
+        if isinstance(ready, Answer):
+            return ready
+        _child_hits, context_hits, messages, _expanded, _tokens = ready
+        return context_hits, messages
 
     def finish(
         self,
@@ -169,11 +287,22 @@ class Answerer:
         hits: list[Hit],
         text: str,
         result: ProviderResult | StreamChunk | None,
+        *,
+        context_hits: list[Hit] | None = None,
+        parents_expanded: int = 0,
+        context_tokens: int = 0,
     ) -> Answer:
         """Run post-generation grounding checks and withhold ungrounded answers."""
-        sources = {number: hit.text for number, hit in enumerate(hits, start=1)}
+        check_hits = context_hits if context_hits is not None else hits
+        sources = {
+            number: hit.text[: self.config.max_source_chars]
+            for number, hit in enumerate(check_hits, start=1)
+        }
         report = check(text, sources)
         usd_inr = float(getattr(self.gateway, "usd_inr", 95.0))
+        resolved_tokens = context_tokens or sum(
+            estimate_tokens(hit.text[: self.config.max_source_chars]) for hit in check_hits
+        )
         answer = Answer(
             question=question,
             answer=text.strip(),
@@ -183,6 +312,8 @@ class Answerer:
             hits=hits,
             grounding=report.summary(),
             llm=llm_summary(result, usd_inr=usd_inr),
+            parents_expanded=parents_expanded,
+            context_tokens=resolved_tokens,
         )
         if not report.grounded:
             answer.answer = REFUSAL
@@ -199,17 +330,25 @@ class Answerer:
         request_id: str | None = None,
     ) -> Answer:
         """Generate a complete grounded answer or refusal for `question`."""
-        ready = await self.prepare(question, filters)
+        ready = await self._prepare_context(question, filters)
         if isinstance(ready, Answer):
             return ready
-        hits, messages = ready
+        hits, context_hits, messages, expanded_count, ctx_tokens = ready
         result = await self.gateway.generate(
             messages,
             request_id=request_id,
             purpose="answer",
             prompt_version=self.config.version,
         )
-        return self.finish(question, hits, result.text, result)
+        return self.finish(
+            question,
+            hits,
+            result.text,
+            result,
+            context_hits=context_hits,
+            parents_expanded=expanded_count,
+            context_tokens=ctx_tokens,
+        )
 
     async def stream(
         self,
@@ -219,11 +358,11 @@ class Answerer:
         request_id: str | None = None,
     ) -> AsyncIterator[str | Answer]:
         """Yield incremental text deltas followed by the final checked `Answer`."""
-        ready = await self.prepare(question, filters)
+        ready = await self._prepare_context(question, filters)
         if isinstance(ready, Answer):
             yield ready
             return
-        hits, messages = ready
+        hits, context_hits, messages, expanded_count, ctx_tokens = ready
         parts: list[str] = []
         result: StreamChunk | None = None
         req_id = request_id or uuid.uuid4().hex
@@ -239,4 +378,12 @@ class Answerer:
                 yield chunk.delta
             if chunk.done:
                 result = chunk
-        yield self.finish(question, hits, "".join(parts), result)
+        yield self.finish(
+            question,
+            hits,
+            "".join(parts),
+            result,
+            context_hits=context_hits,
+            parents_expanded=expanded_count,
+            context_tokens=ctx_tokens,
+        )

@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     ask_k: int = 5
     ask_min_score: float = 0.65
     ask_router: bool = True  # route the question first (Day 9's classify prompt)
+    ask_parent_context: bool = True
+    ask_max_context_tokens: int = 2400
 
     @property
     def is_production(self) -> bool:

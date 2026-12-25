@@ -1,6 +1,7 @@
 """Shared unit-test fixtures and fake collaborators."""
 
 import uuid
+from collections.abc import Sequence
 
 import pytest
 from fastapi.testclient import TestClient
@@ -196,9 +197,21 @@ class FakeQueue:
 class FakeRetriever:
     """In-memory semantic retriever for API unit tests."""
 
-    def __init__(self, hits: list[Hit] | None = None):
+    def __init__(
+        self,
+        hits: list[Hit] | None = None,
+        *,
+        parents: dict[int, str] | None = None,
+    ):
         self.hits = list(hits if hits is not None else [make_hit()])
+        self.parents = dict(parents or {})
         self.calls: list[tuple[str, int, dict[str, str]]] = []
+        self.parent_calls: list[list[int]] = []
+
+    async def parent_texts(self, parent_ids: Sequence[int]) -> dict[int, str]:
+        ids = [int(pid) for pid in parent_ids]
+        self.parent_calls.append(ids)
+        return {pid: self.parents[pid] for pid in ids if pid in self.parents}
 
     async def search(
         self,

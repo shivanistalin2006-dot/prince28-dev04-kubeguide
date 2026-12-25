@@ -135,8 +135,13 @@ Every API response contains observability headers:
 
 ---
 
-## 3. Chat, LLM Observability & Background Ingestion Endpoints
+## 3. Chat, Grounded Q&A, LLM Observability & Background Ingestion Endpoints
 
+- **`POST /v1/ask`**: Grounded Kubernetes Q&A with page citations and three refusal gates:
+  1. Router gate (`ASK_ROUTER=true`, newest `prompts/classify_v*.md`) refuses `personal` and `off_topic` questions before retrieval.
+  2. Similarity gate (`ASK_MIN_SCORE=0.65`, `ASK_K=5`) refuses queries when top pgvector cosine similarity is below threshold before LLM generation.
+  3. Grounding gate ([`grounding.py`](../src/kubeguide/rag/grounding.py)) requires valid inline `[n]` citations on every non-empty sentence with lexical support (`>= 0.5`), withholding ungrounded drafts with `"I don't know based on my documents."`.
+  Supports JSON (`stream: false`, default) and SSE (`stream: true`, emitting `data: {"delta": ...}` frames followed by authoritative `event: done` or `event: error`).
 - **`POST /v1/chat`**: Routes queries (`docs`, `personal`, `off_topic`) and streams Server-Sent Events (`stream: true`) or JSON responses across Gemini (primary) and Groq (fallback).
 - **`GET /v1/usage`**: Returns aggregated daily `llm_calls` totals, latency percentiles (`p50`, `p95`), fallback counts, and cost in INR.
 - **`GET /v1/llm/status`**: Exposes live circuit-breaker state (`closed`, `open`, `half-open`) and failure counts for primary and fallback providers.

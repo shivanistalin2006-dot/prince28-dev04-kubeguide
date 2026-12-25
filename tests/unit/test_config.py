@@ -38,3 +38,25 @@ def test_settings_requires_app_env(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValidationError):
         # Omitting app_env must fail fast
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_settings_answer_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ASK_K", raising=False)
+    monkeypatch.delenv("ASK_MIN_SCORE", raising=False)
+    monkeypatch.delenv("ASK_ROUTER", raising=False)
+    settings = Settings(app_env="ci", _env_file=None)
+
+    assert settings.ask_k == 5
+    assert settings.ask_min_score == 0.65
+    assert settings.ask_router is True
+
+
+def test_settings_answer_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ASK_K", "7")
+    monkeypatch.setenv("ASK_MIN_SCORE", "0.72")
+    monkeypatch.setenv("ASK_ROUTER", "false")
+    settings = Settings(app_env="ci", _env_file=None)
+
+    assert settings.ask_k == 7
+    assert settings.ask_min_score == 0.72
+    assert settings.ask_router is False

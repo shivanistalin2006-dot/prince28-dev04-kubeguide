@@ -691,3 +691,28 @@ Execution Time: 0.219 ms
 - **Best measured configuration & limitations:**
   - Best configuration: keep `ef_search = 40` + `hnsw.iterative_scan = strict_order` (100% measured recall@10 across full and filtered HNSW scans at lowest median TLS latency `258.4 ms`, with minimal server-side overhead) and keep `vector(768)` float32 while current index (`15.12 MB`) fits comfortably inside Neon Free Tier (`512 MB`), reserving `halfvec(768)` for large scale-up.
   - Limitations & future improvements: partial LLM metadata coverage (`1,500/3,713` chunks), Neon WAN RTT (~`255–310 ms`) dominating sub-ms index differences over client connections, Stretch 3 run against cached local 384-d vectors under no-Gemini-API test constraint (Gemini live eval deferred to separate approval), and dense semantic drift on metaphor-only queries (`Q6` `"software vault"`, `Q10` `"widen the pool"`) motivating hybrid BM25 + dense fusion (`D15/Week 4`).
+
+---
+
+## D14 · Answers, Citations & Refusals
+
+- **Architecture implemented (`POST /v1/ask`):**
+  - `prompts/answer_v1.md` -> `answer_v2.md` -> `answer_v3.md` (explicit `[n]` citation per factual sentence, uncited-conclusion prohibition, 150-word cap, Kubernetes version awareness, untrusted `<sources>`/`<question>` wrapping).
+  - Strict grounding checker (`src/kubeguide/rag/grounding.py`): strips Markdown list prefixes (`1.`, `2)`, `-`, `*`, `+`) safely, checks lexical support (`>= 0.5`) against cited sources, rejects invented IDs, passes explicit refusals, and requires **every** non-empty claim to carry a valid, supported citation (`uncited > 0` fails grounding).
+  - Three refusal gates (`src/kubeguide/rag/answer.py`):
+    1. **Router gate (`ASK_ROUTER=True`, `classify_v4`):** Blocks `personal` and `off_topic` questions before retrieval.
+    2. **Similarity gate (`ASK_MIN_SCORE=0.65`, `ASK_K=5`):** Rejects low-similarity queries before answer generation.
+    3. **Grounding gate (`Answerer.finish`):** Replaces any ungrounded draft with exact `I don't know based on my documents.` (`reason="ungrounded"`).
+- **M5 `ASK_MIN_SCORE` calibration (`gemini-embedding-001 @ 768`, 10 live read-only Neon HNSW checks, `ef_search=40`):**
+  - Lowest answerable top-1: **`0.7447`** (`Q9`, `Self healing behavior p.6`); answerable median: **`0.7683`**.
+  - Unanswerable `Q6` top-1: **`0.5783`** (`+0.1664` separation margin, zero overlap, midpoint `0.6615`).
+  - Set default `ASK_MIN_SCORE = 0.65` (`0` false acceptances, `0` false refusals across `Q1`–`Q10` vs `1` false acceptance at `0.35`).
+- **Live Q1 & Q6 spot checks (`poe dev`, primary Gemini failed over to `groq / openai/gpt-oss-120b`):**
+  - `Q6` (JSON `12.38s` & SSE `38.22s`, `0` deltas -> `event: done`): refused at Gate 1 (`route="personal"`, exact `REFUSAL`).
+  - `Q1`: `answer_v1` withheld (`uncited=4`); `answer_v2` cited `[3]` p.12, `[5]` p.10, `[4]` p.4 (`Rs 0.065906`, `2,148 ms`, `1` uncited wrap-up); strict grounding subsequently caught both uncited sentences (`uncited=1` JSON `88.13s`) and low-overlap paraphrases (`unsupported=3` across `155` SSE deltas -> `event: done` withheld `refused=true`).
+- **Offline `EVAL_v0` baseline (`scripts/eval_v0.py --offline`):** `9/9` answerable expected-source match, `1/1` unanswerable refused, `10/10` grounded (`Hit@5 = 100%`, `MRR = 1.00`); live 10-question Render evaluation & manual `Right?` review pending deployment.
+
+### One thing that went wrong today, and how I fixed it
+
+Live Q1 testing exposed two subtle failures that unit mocks alone did not show: (1) fallback `openai/gpt-oss-120b` initially emitted zero `[n]` markers (`uncited=4`), and even after `answer_v2` / `answer_v3` achieved cited answers (`[3, 5, 4]`), it occasionally appended an uncited concluding sentence (`uncited=1`) which slipped past D14's original `all(claim.supported for claim in cited)` check; meanwhile (2) naive `SENTENCE.split` broke numbered Markdown lists (`1. ...`) into empty uncited `"1."` claims.
+**Fix:** Authored `prompts/answer_v3.md` explicitly forbidding uncited intros/transitions/conclusions, updated `grounding.py` to strip list prefixes (`LIST_PREFIX`) before sentence splitting and enforce `all(claim.cited and claim.supported for claim in self.claims)` (while raising `ASK_MIN_SCORE` to `0.65` from live HNSW measurements), and added regression tests covering partial citations, uncited conclusions, Markdown lists, and `0.65` threshold boundaries.

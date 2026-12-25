@@ -15,7 +15,10 @@ from kubeguide.db.llm_calls import LlmUsageRepository
 from kubeguide.db.repository import DocumentRepository
 from kubeguide.ingest.embed import Embedder, build_embedder
 from kubeguide.llm.gateway import LLMGateway, build_gateway
-from kubeguide.retrieval.retriever import VectorRetriever
+from kubeguide.llm.prompts import load as load_prompt
+from kubeguide.llm.prompts import versions as prompt_versions
+from kubeguide.rag.answer import Answerer, AskConfig
+from kubeguide.retrieval.retriever import Retriever, VectorRetriever
 from kubeguide.workers.queue import JobQueue
 
 
@@ -82,6 +85,44 @@ def get_gateway(request: Request) -> LLMGateway:
         settings = get_app_settings(request)
         gateway = build_gateway(settings)
     return gateway
+
+
+def get_answerer(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_app_settings)],
+    gateway: Annotated[LLMGateway, Depends(get_gateway)],
+    retriever: Annotated[Retriever, Depends(get_retriever)],
+) -> Answerer:
+    """Dependency providing the D14 grounded `Answerer` for `POST /v1/ask`."""
+    prompt = getattr(request.app.state, "answer_prompt", None)
+    version = getattr(request.app.state, "answer_version", None)
+    if prompt is None or version is None:
+        ans_ver, prompt = load_prompt(settings.prompts_dir, "answer")
+        version = f"answer_v{ans_ver}"
+
+    router: tuple[str, str] | None = None
+    if settings.ask_router:
+        cls_prompt = getattr(request.app.state, "classify_prompt", None)
+        cls_version = getattr(request.app.state, "classify_version", None)
+        if cls_prompt is None or cls_version is None:
+            if prompt_versions(settings.prompts_dir, "classify"):
+                cls_ver, cls_prompt = load_prompt(settings.prompts_dir, "classify")
+                cls_version = f"classify_v{cls_ver}"
+        else:
+            cls_version = (
+                f"classify_v{cls_version}" if isinstance(cls_version, int) else str(cls_version)
+            )
+        if cls_prompt is not None and cls_version is not None:
+            router = (cls_prompt, str(cls_version))
+
+    config = AskConfig(
+        prompt=prompt,
+        version=str(version),
+        k=settings.ask_k,
+        min_score=settings.ask_min_score,
+        router=router,
+    )
+    return Answerer(gateway=gateway, retriever=retriever, config=config)
 
 
 def get_queue(request: Request) -> JobQueue:

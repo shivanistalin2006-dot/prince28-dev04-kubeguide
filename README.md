@@ -16,6 +16,7 @@ A Kubernetes assistant for on-call engineers that explains errors, objects and k
 - **Liveness probe:** `https://kubeguide.onrender.com/health` (returns JSON status, app, env, and git_sha)
 - **Readiness probe:** `https://kubeguide.onrender.com/ready` (verifies live database connectivity)
 - **Documents API:** `https://kubeguide.onrender.com/v1/documents`
+- **Grounded Q&A API:** `POST https://kubeguide.onrender.com/v1/ask` (cited Kubernetes answers with router, `ASK_MIN_SCORE=0.65`, strict grounding refusals, JSON + SSE streaming)
 - **Chat API:** `https://kubeguide.onrender.com/v1/chat` (streaming SSE and JSON responses)
 - **LLM Status:** `https://kubeguide.onrender.com/v1/llm/status` (primary/fallback circuit breaker status)
 - **Usage & Bill:** `https://kubeguide.onrender.com/v1/usage` (daily calls, token usage, and INR cost)

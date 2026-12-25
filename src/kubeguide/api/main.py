@@ -13,7 +13,7 @@ from fastapi.responses import RedirectResponse
 
 from kubeguide.api.errors import register_error_handlers
 from kubeguide.api.middleware import register_middleware
-from kubeguide.api.routes import chat, documents, health, ingest, search
+from kubeguide.api.routes import ask, chat, documents, health, ingest, search
 from kubeguide.config import Settings, get_settings
 from kubeguide.db.llm_calls import record_llm_call
 from kubeguide.db.session import make_engine, make_sessionmaker
@@ -57,7 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "If you are not sure, say 'I am not sure' instead of guessing."
             )
 
-        # Load newest question-classification prompt for /v1/chat routing (if present)
+        # Load newest question-classification prompt for /v1/chat and /v1/ask routing
         if prompt_versions(prompts_dir, "classify"):
             cls_ver, cls_prompt = load_prompt(prompts_dir, "classify")
             app.state.classify_version = cls_ver
@@ -65,6 +65,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             app.state.classify_version = None
             app.state.classify_prompt = None
+
+        # Load newest answer prompt for /v1/ask (fails fast if missing)
+        ans_ver, ans_prompt = load_prompt(prompts_dir, "answer")
+        app.state.answer_version = f"answer_v{ans_ver}"
+        app.state.answer_prompt = ans_prompt
 
         # Configure LLM gateway with DB call recorder
         async def recorder(data: dict[str, Any]) -> None:
@@ -160,6 +165,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(documents.router)
     app.include_router(chat.router)
+    app.include_router(ask.router)
     app.include_router(ingest.router)
     app.include_router(search.router)
 

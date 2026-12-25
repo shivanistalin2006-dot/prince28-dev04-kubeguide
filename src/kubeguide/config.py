@@ -64,6 +64,11 @@ class Settings(BaseSettings):
     embed_batch: int = 16  # texts per request
     embed_tpm: int = 25000  # tokens a minute (the free limit is a little higher)
 
+    # Answers (Day 14). Below ask_min_score no chunk is close enough (M5 midpoint: 0.65).
+    ask_k: int = 5
+    ask_min_score: float = 0.65
+    ask_router: bool = True  # route the question first (Day 9's classify prompt)
+
     @property
     def is_production(self) -> bool:
         """Return True if running in production mode."""
